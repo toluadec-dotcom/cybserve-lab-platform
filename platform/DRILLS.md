@@ -253,8 +253,8 @@ one-off fix during the live release, the build node's taint was removed by hand
 scheduled there within seconds, and the taint was added back by hand at 10:08:03. EKS
 doesn't restore a taint removed by hand, so it was checked at 10:25: the build node has
 exactly `workload=builds:NoSchedule`, and only the four DaemonSet pods (aws-node,
-ebs-csi-node, eks-pod-identity-agent, kube-proxy) run on it, so nothing else landed in
-the window. The exact removal and re-add times are in the EKS audit log, which is on.
+ebs-csi-node, eks-pod-identity-agent, kube-proxy) run on it, so nothing else is running
+there. The exact removal and re-add times are in the EKS audit log, which is on.
 A narrower fix next time: add a toleration to that one Pending pod (Kubernetes allows
 adding tolerations to an existing pod), so no other pod could use the node. Then:
 
