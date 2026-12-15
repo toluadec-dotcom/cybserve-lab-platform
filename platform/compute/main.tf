@@ -252,6 +252,8 @@ resource "aws_lb" "int" {
   internal           = true
   subnets            = local.shared.app_subnet_ids
   security_groups    = [local.shared.sg_ids.alb_int]
+  # Reject requests with malformed header names (request-smuggling defence).
+  drop_invalid_header_fields = true
 }
 
 resource "aws_lb_target_group" "app" {

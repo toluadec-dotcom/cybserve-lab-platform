@@ -1,0 +1,40 @@
+# Accepted IaC scan findings. Each one says why it is accepted and what would remove it.
+# Anything not listed here fails the "security and IaC checks" workflow.
+misconfigurations:
+  - id: AWS-0053
+    paths: ["platform/compute/main.tf"]
+    statement: >-
+      The Lab 01 public load balancer is internet-facing by design: it serves the website.
+      It sits behind WAF (managed rules, IP reputation, rate limit) and accepts HTTPS only.
+
+  - id: AWS-0054
+    paths: ["platform/compute/main.tf"]
+    statement: >-
+      HTTP listeners: the public one only redirects to HTTPS; the internal one carries
+      nginx-to-app traffic inside the VPC. Known limit: TLS ends at the public load
+      balancer. Next step: HTTPS on the internal load balancer for end-to-end encryption.
+
+  - id: AWS-0132
+    paths: ["platform/compute/main.tf"]
+    statement: >-
+      The ALB access-log bucket uses SSE-S3 because ALB log delivery supports only
+      SSE-S3, not KMS keys.
+
+  - id: AWS-0104
+    paths: ["platform/shared/main.tf"]
+    statement: >-
+      Web and app servers may reach any address on 443 (and nothing else outbound), for
+      PyPI and the RDS certificate bundle at boot. Amazon Linux packages use the S3 gateway
+      endpoint. Known limit; next step: baked images (Packer) or an egress allowlist.
+
+  - id: AWS-0040
+    paths: ["platform/eks/main.tf"]
+    statement: >-
+      Temporary: the EKS API endpoint is public (IAM authentication still required on every
+      call) while the platform is bootstrapped from CloudShell. Next step: private-only
+      endpoint, administered from a CloudShell environment inside the VPC.
+
+  - id: AWS-0041
+    paths: ["platform/eks/main.tf"]
+    statement: >-
+      Same as AWS-0040: public endpoint open to any address until it moves to private-only.

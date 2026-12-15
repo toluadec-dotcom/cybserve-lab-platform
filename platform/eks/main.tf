@@ -67,9 +67,28 @@ resource "aws_iam_role_policy_attachment" "cluster" {
   policy_arn = "arn:aws:iam::aws:policy/AmazonEKSClusterPolicy"
 }
 
+resource "aws_iam_role_policy" "cluster_encryption" {
+  name = "use-secrets-key"
+  role = aws_iam_role.cluster.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["kms:Encrypt", "kms:Decrypt", "kms:ListGrants", "kms:DescribeKey"]
+      Resource = aws_kms_key.eks_secrets.arn
+    }]
+  })
+}
+
 resource "aws_cloudwatch_log_group" "cluster" {
   name              = "/aws/eks/${local.name}/cluster"
   retention_in_days = 7
+}
+
+resource "aws_kms_key" "eks_secrets" {
+  description             = "Lab 02 EKS secrets envelope encryption"
+  enable_key_rotation     = true
+  deletion_window_in_days = 7
 }
 
 resource "aws_eks_cluster" "main" {
@@ -92,6 +111,13 @@ resource "aws_eks_cluster" "main" {
   }
 
   enabled_cluster_log_types = ["api", "audit", "authenticator"]
+
+  # Kubernetes Secrets are encrypted with a key this account controls and can audit,
+  # on top of EKS's default encryption.
+  encryption_config {
+    resources = ["secrets"]
+    provider { key_arn = aws_kms_key.eks_secrets.arn }
+  }
 
   depends_on = [aws_iam_role_policy_attachment.cluster, aws_cloudwatch_log_group.cluster]
 }

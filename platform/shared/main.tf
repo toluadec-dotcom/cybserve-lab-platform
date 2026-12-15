@@ -305,21 +305,7 @@ resource "aws_vpc_security_group_egress_rule" "app_https_out" {
 }
 
 # The AL2023 package mirrors are reached over HTTP through the NAT gateways.
-resource "aws_vpc_security_group_egress_rule" "web_http_out" {
-  security_group_id = aws_security_group.web.id
-  cidr_ipv4         = "0.0.0.0/0"
-  ip_protocol       = "tcp"
-  from_port         = 80
-  to_port           = 80
-}
-
-resource "aws_vpc_security_group_egress_rule" "app_http_out" {
-  security_group_id = aws_security_group.app.id
-  cidr_ipv4         = "0.0.0.0/0"
-  ip_protocol       = "tcp"
-  from_port         = 80
-  to_port           = 80
-}
+# No plain-HTTP egress: packages, PyPI and the RDS certificate bundle are all HTTPS.
 
 resource "aws_vpc_security_group_ingress_rule" "vpce_https" {
   security_group_id = aws_security_group.vpce.id
