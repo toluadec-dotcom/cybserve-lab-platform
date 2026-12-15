@@ -144,3 +144,36 @@ Traps:
   (`dbadmin`) still uses `mysql_native_password` on 8.4.11, and still signs in over
   TLS 1.3. MySQL 9 drops that plugin, so move the user to `caching_sha2_password` before
   the next major upgrade.
+
+## Lab 02: the first pipeline runs
+
+The first four builds of `cybserve-lab-app` on 15 December. Three of them stopped, each
+for a real reason, and each fix went in as a normal commit.
+
+| Build | Started | Stopped at | Why | Fix |
+|---|---|---|---|---|
+| 1 | 06:39 | Build image | The Dockerfile passed a value to a pip option that takes none (`--require-virtualenv=false`) | Removed it, and locked every dependency, including indirect ones, with hashes (`pip-compile --generate-hashes`) |
+| 2 | 06:43 | Image scan (Trivy) | 14 high-severity findings with fixes available: 9 in Debian packages (glibc, OpenSSL, zstd) and 5 in libraries bundled inside pip | Two-stage image, Debian security updates applied, pip removed from the image that runs, base image pinned by digest |
+| 3 | 06:49 | Dev readiness | Every gate passed, the image was signed and Argo CD rolled dev, but pods never became ready: the app user couldn't read the RDS certificate bundle (`ADD --chmod` had created its folder as 0644) | Folder created as 0755 first, and a build step that loads the bundle as the app user, so this fails the build next time |
+| 4 | 06:57 | Waiting for approval | All gates passed. k6: 2,164 requests, 0 failed, 95th percentile 70 ms, 3,246 of 3,246 checks | — |
+
+The gate in build 2 is the point of the exercise: the image built and pushed, and the
+scan refused it before it was signed or deployed.
+
+## Lab 02: isolation and drift
+
+**Pod Security.** At 07:01:35, a plain busybox pod in `lab-dev` was refused:
+`violates PodSecurity "restricted:latest": allowPrivilegeEscalation != false`.
+
+**Network policy, found wrong and fixed.** At 07:01:40, a pod in the `default` namespace
+reached the dev app (`{"status":"alive",…}`). The policy allowed the whole VPC range,
+`10.20.0.0/16`, as "the load balancer", but with the VPC CNI every pod also has an address
+in that range, so the rule let every pod in. The policy now allows only the load
+balancer's public subnets (`10.20.1.0/24`, `10.20.2.0/24`) and the `jenkins` namespace;
+dev, which has no load balancer, allows only `jenkins`. Kubelet health probes come from the
+node's own address, which the VPC CNI always allows. Retest at 07:05:01, with the new
+policy confirmed in place: from `default`, timed out after 5 seconds. Requests from
+`jenkins` are allowed under both versions and still answered.
+
+**Drift.** At 07:05:23 the dev Deployment was scaled from 2 to 5 by hand. Argo CD put it
+back to 2 at 07:05:27 (self-heal), 4 seconds later. Git decides what runs.
