@@ -9,8 +9,9 @@ Two labs on AWS (eu-west-2), built with Terraform, tested by breaking them on pu
 
 Status, 15 December: Lab 01's plan workflow has run on a pull request; its approved
 apply runs for the first time when that pull request is merged. Lab 02 released its
-first build to prod at 10:10 after approval; build 6, the first run of the current
-pipeline, passed every gate and waits for approval.
+first build to prod at 10:10 after approval. Build 6, the first run of the current
+pipeline, is waiting for approval; its dev checks couldn't tell it from build 5,
+because it rebuilt the same commit.
 
 Both labs share one VPC and one RDS instance; each Lab 02 environment has its own
 database on it. Start with [platform/README.md](platform/README.md) (Lab 01 design,

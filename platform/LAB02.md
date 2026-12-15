@@ -20,7 +20,7 @@ security gates every service gets for free, and Git as the record of what runs w
    [cybserve-lab-gitops](https://github.com/toluadec-dotcom/cybserve-lab-gitops). Argo CD
    sees the commit and rolls dev. Jenkins waits until dev reports the new version.
 7. k6 load-tests dev. Too many errors or a slow 95th percentile fails the build. Jenkins
-   then checks dev still runs this build; if a newer build reached dev during the test,
+   then checks dev still runs this commit; if a newer commit reached dev during the test,
    the results are mixed and this build stops.
 8. A person approves the release in Jenkins. It waits up to 4 hours, holding no build
    pod while it waits, then times out.
@@ -156,9 +156,12 @@ $0.06). It shares the Lab 01 VPC, NAT gateways and database, which are costed th
   and host access, but a build pod can still run as root and add Linux capabilities, on
   nodes shared by every job. In production: a hardened build runtime (for example,
   builds in their own short-lived VMs) and a node per trust level.
-- **Version checks compare the Git commit.** Two builds of the same commit report the
-  same version, so the checks after a release can't tell them apart; the digest in the
-  GitOps repo is what shows which build runs.
+- **Version checks compare the Git commit.** A rebuild of a commit that's already
+  deployed passes them at once, before Argo CD has rolled the new pods, so k6 may test
+  the old build (build 6 was such a rebuild). To see which build runs, look at the pods:
+  the chart labels each one with its image tag (`kubectl -n lab-dev get pods -L
+  app.kubernetes.io/version`). In production: the app reports its build, or the
+  pipeline waits for Argo CD to show the release commit synced and healthy first.
 - **Prod can't be restarted from its stage.** "Restart from stage" on Deploy to prod
   loses the digest the earlier stages found, so the signature check fails and nothing is
   released. Start a new build instead.

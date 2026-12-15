@@ -157,7 +157,7 @@ each for a real reason, and each fix went in as a normal commit.
 | 3 | 06:49 | Dev readiness | Every gate passed, the image was signed and Argo CD rolled dev, but pods never became ready: the app user couldn't read the RDS certificate bundle (`ADD --chmod` had created its folder as 0644) | Folder created as 0755 first, and a build step that loads the bundle as the app user, so this fails the build next time |
 | 4 | 06:57 | Approval (timed out at 07:31) | All gates passed. k6: 2,164 requests, 0 failed, 95th percentile 70 ms, 3,246 of 3,246 checks. Nobody approved within the 30-minute window, so the build aborted and nothing reached prod | Approval now waits up to 4 hours; the time limits sit on the stages that hold a build pod |
 | 5 | 07:35 | Released to prod (10:10) | After the review round 5 fixes. All gates passed; image tagged `build-5-62c6898cc6b6`; dev confirmed by 20 answers in a row from the new version; k6: 2,244 requests, 0 failed, 95th percentile 42 ms, 3,366 of 3,366 checks. Approved at 10:04. The prod stage's pod then couldn't be scheduled (below) | The pipeline library now sends every build pod, prod stage included, to the build node group |
-| 6 | 10:10 | Waiting for approval | First run of the new library (381bf1f): milestones, the GitOps order check, the re-check after k6. Same app commit, rebuilt, so a new digest (`sha256:7164156c…`). Dev released at 10:13 and confirmed by 20 answers in a row; k6: 2,248 requests, 95th percentile 43 ms, 3,372 of 3,372 checks; dev still on this build after the test (10:14) | — |
+| 6 | 10:10 | Waiting for approval | First run of the new library (381bf1f): milestones, the GitOps order check, the re-check after k6. Same app commit, rebuilt, so a new digest (`sha256:7164156c…`). Dev release committed at 10:13:05. The checks after it passed (20 answers in a row at 10:13:18; k6 2,248 requests, 95th percentile 43 ms, 3,372 of 3,372 checks; re-check at 10:14:32), but dev was already serving this commit from build 5, so they can't show build 6's pods answered: the first matching answer came about 2 seconds after the commit. Dev pods labelled `build-6-62c6898cc6b6` were running by 10:25 | The version checks compare the commit (known limit in LAB02) |
 
 The gate in build 2 is the point of the exercise: the image built and pushed, and the
 scan refused it before it was signed or deployed.
@@ -223,7 +223,7 @@ a security context, were refused by Pod Security before either check ran.
 all return `explicitDeny`. `ec2:DescribeInstances`, `autoscaling:StartInstanceRefresh`
 and `ssm:GetParameter` are still allowed.
 
-**The build pod rule works, tested 08:22 to 08:24, before it is switched on for `jenkins`.** The `jenkins` rule was tested
+**The build pod rule works, tested 08:22 to 08:24, before it was switched on for `jenkins`.** The `jenkins` rule was tested
 before being switched on, with a test binding on a scratch namespace that was then
 deleted. Dry runs:
 
@@ -247,9 +247,16 @@ Jenkins controller pod is made. `kubectl auth can-i` for Jenkins' service accoun
 The prod stage's pod stayed Pending: `0/3 nodes are available: 1 node(s) had untolerated
 taint(s), 2 Insufficient cpu`. Build 5 ran the library from before the build node group
 existed, so its pod had no toleration for the build node, and the main nodes no longer
-had 1.35 vCPU free after Kyverno was added (1,140m and 740m of 1,930m requested). The
-build node's taint was lifted at 10:08, the pod was scheduled there within seconds, and
-the taint was put back at 10:08:03. Then:
+had 1.35 vCPU free after Kyverno was added (1,140m and 740m of 1,930m requested). As a
+one-off fix during the live release, the build node's taint was removed by hand
+(`kubectl taint node … workload=builds:NoSchedule-`) at about 10:08, the pod was
+scheduled there within seconds, and the taint was added back by hand at 10:08:03. EKS
+doesn't restore a taint removed by hand, so it was checked at 10:25: the build node has
+exactly `workload=builds:NoSchedule`, and only the four DaemonSet pods (aws-node,
+ebs-csi-node, eks-pod-identity-agent, kube-proxy) run on it, so nothing else landed in
+the window. The exact removal and re-add times are in the EKS audit log, which is on.
+A narrower fix next time: add a toleration to that one Pending pod (Kubernetes allows
+adding tolerations to an existing pod), so no other pod could use the node. Then:
 
 - 10:09:07 cosign verified the signature on the digest again.
 - 10:09:09 Jenkins committed the release to `envs/prod/image.yaml` (`6e5d973`).
@@ -259,6 +266,9 @@ the taint was put back at 10:08:03. Then:
 - From outside, through the prod load balancer at 10:13: `/api/whoami` returned
   `62c6898cc6b6`; a script-injection test got 403 from the WAF; plain HTTP got a 301 to
   HTTPS; the certificate verified.
+
+Build 5's prod image has no `prod-5` tag (its library predates that step), so until a
+later release replaces it, it is kept by the last-20-builds rule, not the prod rule.
 
 The lesson: a capacity shortfall showed up only at release time. Next step: a cluster
 autoscaler or spare capacity on the main nodes, and an alert on pods stuck in Pending.
