@@ -1,0 +1,53 @@
+#!/bin/bash
+# Web tier: nginx reverse proxy to the internal load balancer.
+set -euo pipefail
+exec > >(tee /var/log/userdata.log) 2>&1
+
+dnf install -y nginx
+
+cat > /etc/nginx/conf.d/app.conf <<'CONF'
+server {
+    listen 80 default_server;
+    server_name _;
+
+    # Re-resolve the internal ALB name every 30 s: its IP addresses change.
+    # Without this, nginx keeps the IPs it saw at start-up and starts returning 504s.
+    resolver 169.254.169.253 valid=30s;
+    set $backend "http://${internal_alb}";
+
+    location = /health {
+        access_log off;
+        return 200 "ok\n";
+    }
+
+    location /api/ {
+        proxy_pass $backend;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 10s;
+        # If the internal load balancer answers 502/503/504 because an app server
+        # has just died, try once more (nginx's default retries only connection
+        # errors and timeouts). nginx does not resend a POST that already reached
+        # the upstream, so a retry can't create a duplicate item.
+        proxy_next_upstream error timeout http_502 http_503 http_504;
+        proxy_next_upstream_tries 2;
+        proxy_next_upstream_timeout 5s;
+    }
+
+    location / {
+        root /usr/share/nginx/lab;
+        index index.html;
+    }
+}
+CONF
+
+mkdir -p /usr/share/nginx/lab
+base64 -d > /usr/share/nginx/lab/index.html <<'HTML'
+${index_b64}
+HTML
+
+# Drop the default server block that ships with the package.
+sed -i 's/listen       80;/listen 8080;/; s/listen       \[::\]:80;/listen [::]:8080;/' /etc/nginx/nginx.conf
+systemctl enable --now nginx

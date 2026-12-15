@@ -1,0 +1,49 @@
+# Jenkins and Argo CD on their own ALB, reachable only from ADMIN_CIDR (the admin's
+# address), on top of their own logins. Filled in by bootstrap.sh with envsubst.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: jenkins
+  namespace: jenkins
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/group.name: lab02-admin
+    alb.ingress.kubernetes.io/subnets: "${PUBLIC_SUBNETS}"
+    alb.ingress.kubernetes.io/inbound-cidrs: "${ADMIN_CIDR}"
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+    alb.ingress.kubernetes.io/certificate-arn: "${CERT_ARN}"
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09
+    alb.ingress.kubernetes.io/healthcheck-path: /login
+spec:
+  ingressClassName: alb
+  rules:
+    - host: jenkins.${ZONE}
+      http:
+        paths:
+          - { path: /, pathType: Prefix, backend: { service: { name: jenkins, port: { number: 8080 } } } }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: argocd
+  namespace: argocd
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/group.name: lab02-admin
+    alb.ingress.kubernetes.io/subnets: "${PUBLIC_SUBNETS}"
+    alb.ingress.kubernetes.io/inbound-cidrs: "${ADMIN_CIDR}"
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+    alb.ingress.kubernetes.io/certificate-arn: "${CERT_ARN}"
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09
+    alb.ingress.kubernetes.io/healthcheck-path: /healthz
+spec:
+  ingressClassName: alb
+  rules:
+    - host: argocd.${ZONE}
+      http:
+        paths:
+          - { path: /, pathType: Prefix, backend: { service: { name: argocd-server, port: { number: 80 } } } }

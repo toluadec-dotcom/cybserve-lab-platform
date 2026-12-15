@@ -1,0 +1,45 @@
+#!/bin/bash
+# App tier: Flask behind gunicorn on port 5000, run by a dedicated user.
+set -euo pipefail
+exec > >(tee /var/log/userdata.log) 2>&1
+
+# Python 3.11, not the system 3.9: current boto3 releases no longer support 3.9.
+dnf install -y python3.11 python3.11-pip
+python3.11 -m pip install --quiet flask==3.* gunicorn==23.* pymysql==1.* boto3==1.*
+
+# RDS certificate authorities, so the app can check it is talking to the real database.
+mkdir -p /etc/pki/rds
+curl -fsSL https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem -o /etc/pki/rds/global-bundle.pem
+
+useradd --system --home /opt/app --shell /sbin/nologin app || true
+mkdir -p /opt/app
+base64 -d > /opt/app/app.py <<'APP'
+${app_b64}
+APP
+chown -R app:app /opt/app
+
+cat > /etc/systemd/system/app.service <<'UNIT'
+[Unit]
+Description=Lab 01 app (gunicorn)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=app
+WorkingDirectory=/opt/app
+Environment=AWS_REGION=${region}
+Environment=DB_SECRET_ARN=${db_secret_arn}
+Environment=DB_HOST=${db_host}
+Environment=DB_NAME=${db_name}
+Environment=APP_VERSION=${app_version}
+Environment=DB_CA_BUNDLE=/etc/pki/rds/global-bundle.pem
+ExecStart=/usr/local/bin/gunicorn --workers 2 --bind 0.0.0.0:5000 --access-logfile - app:app
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable --now app

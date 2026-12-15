@@ -1,0 +1,8 @@
+# Actions are pinned to full commit SHAs (a tag can be moved; a SHA can't).
+# Dependabot opens a pull request when a pinned Action has a new release.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

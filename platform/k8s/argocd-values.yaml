@@ -1,0 +1,14 @@
+# Argo CD (chart argo/argo-cd). TLS ends at the ALB, so the server runs plain HTTP inside.
+configs:
+  params:
+    server.insecure: true
+  cm:
+    timeout.reconciliation: 60s      # check Git every minute instead of three
+    admin.enabled: "true"
+    exec.enabled: "false"
+dex:
+  enabled: false
+notifications:
+  enabled: false
+server:
+  service: { type: ClusterIP }

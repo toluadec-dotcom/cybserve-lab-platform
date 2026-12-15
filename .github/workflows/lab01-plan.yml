@@ -1,0 +1,52 @@
+name: lab01 plan
+
+on:
+  pull_request:
+    branches: [main]
+    paths: ["platform/**"]
+
+permissions:
+  id-token: write      # ask GitHub for an OIDC token
+  contents: read
+  pull-requests: write # post the plan on the pull request
+
+defaults:
+  run:
+    shell: bash   # bash -eo pipefail: a failed plan fails the step, even piped into tee
+
+env:
+  TF_IN_AUTOMATION: "1"
+  STATE_BUCKET: ${{ vars.STATE_BUCKET }}
+  TF_VAR_permissions_boundary_arn: ${{ vars.BOUNDARY_ARN }}
+  # The version this pull request would deploy, so the plan shows the real change.
+  TF_VAR_app_version: ${{ github.event.pull_request.head.sha }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - name: Format check
+        run: terraform fmt -check -recursive platform
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.PLAN_ROLE_ARN }}
+          aws-region: eu-west-2
+      - name: Plan compute
+        working-directory: platform/compute
+        run: |
+          terraform init -input=false -lockfile=readonly -backend-config="bucket=$STATE_BUCKET"
+          terraform validate
+          terraform plan -input=false -no-color -var "state_bucket=$STATE_BUCKET" -out=tfplan | tee plan.txt
+      - name: Comment the plan
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            const fs = require('fs');
+            const plan = fs.readFileSync('platform/compute/plan.txt', 'utf8');
+            const body = '### compute plan\n```\n' + plan.slice(-60000) + '\n```';
+            await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });

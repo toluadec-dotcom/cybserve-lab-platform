@@ -1,0 +1,90 @@
+# Jenkins (chart jenkins/jenkins). Everything is configuration as code: plugins, the
+# shared library, credentials and the job. Builds run in short-lived pods, not on the
+# controller (zero executors).
+controller:
+  numExecutors: 0
+  serviceType: ClusterIP
+  javaOpts: "-Xms512m -Xmx1g"
+  resources:
+    requests: { cpu: 500m, memory: 1Gi }
+    limits: { memory: 2Gi }
+  installPlugins:
+    - kubernetes
+    - workflow-aggregator
+    - git
+    - configuration-as-code
+    - job-dsl
+    - pipeline-utility-steps
+    - credentials-binding
+    - ssh-credentials
+    - timestamper
+    - junit
+    - pipeline-stage-view
+  installLatestPlugins: true
+  additionalExistingSecrets:
+    - name: gitops-deploy-key
+      keyName: privateKey
+  JCasC:
+    defaultConfig: true
+    authorizationStrategy: |-
+      loggedInUsersCanDoAnything:
+        allowAnonymousRead: false
+    configScripts:
+      location: |
+        unclassified:
+          location:
+            url: https://jenkins.lab.cybserve.co.uk/
+      library: |
+        unclassified:
+          globalLibraries:
+            libraries:
+              - name: cybserve-pipeline
+                defaultVersion: main
+                implicit: false
+                allowVersionOverride: true
+                retriever:
+                  modernSCM:
+                    scm:
+                      git:
+                        remote: https://github.com/toluadec-dotcom/cybserve-jenkins-library.git
+      credentials: |
+        credentials:
+          system:
+            domainCredentials:
+              - credentials:
+                  - basicSSHUserPrivateKey:
+                      scope: GLOBAL
+                      id: gitops-deploy-key
+                      username: git
+                      description: Write access to the GitOps repo only (deploy key)
+                      privateKeySource:
+                        directEntry:
+                          privateKey: "${gitops-deploy-key-privateKey}"
+      jobs: |
+        jobs:
+          - script: >
+              pipelineJob('lab-app') {
+                description('Lab 02 app: build, scan, sign, deploy through GitOps')
+                properties {
+                  pipelineTriggers { triggers { pollSCM { scmpoll_spec('H/2 * * * *') } } }
+                }
+                definition {
+                  cpsScm {
+                    lightweight(true)
+                    scriptPath('Jenkinsfile')
+                    scm {
+                      git {
+                        remote { url('https://github.com/toluadec-dotcom/cybserve-lab-app.git') }
+                        branch('*/main')
+                      }
+                    }
+                  }
+                }
+              }
+persistence:
+  enabled: true
+  storageClass: gp3
+  size: 10Gi
+serviceAccountAgent:
+  create: true
+  name: jenkins-agent

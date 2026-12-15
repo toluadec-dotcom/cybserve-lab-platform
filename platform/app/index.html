@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cybserve Lab 01</title>
+<style>
+body{font:16px/1.5 system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 16px;color:#06222e;background:#dff1f7}
+code{background:#fff;padding:2px 5px;border-radius:4px}
+.card{background:#fff;border-radius:12px;padding:16px 18px;margin:14px 0}
+button,input{font:inherit;padding:8px 12px;border-radius:8px;border:1px solid #7d9ba7}
+</style>
+</head>
+<body>
+<h1>Cybserve Lab 01</h1>
+<p>Three tiers across two Availability Zones: load balancer and WAF, nginx, an internal load balancer, a Flask app, and Multi-AZ MySQL.</p>
+<div class="card"><b>Served by:</b> <span id="who">…</span></div>
+<div class="card"><b>Items in the database:</b> <span id="count">…</span>
+<form id="f" style="margin-top:10px"><input id="n" placeholder="Add an item" maxlength="200"> <button>Add</button></form>
+<ul id="items"></ul></div>
+<script>
+async function load(){
+  const w=await fetch('/api/whoami').then(r=>r.json()).catch(()=>({}));
+  document.getElementById('who').textContent=(w.instance||'?')+' in '+(w.az||'?')+', version '+(w.version||'?');
+  const s=await fetch('/api/stats').then(r=>r.json()).catch(()=>({}));
+  document.getElementById('count').textContent=s.count??'database not reachable';
+  const it=await fetch('/api/items').then(r=>r.json()).catch(()=>({items:[]}));
+  document.getElementById('items').innerHTML=(it.items||[]).map(i=>'<li>'+i.name.replace(/[<&]/g,'')+'</li>').join('');
+}
+document.getElementById('f').onsubmit=async e=>{e.preventDefault();const n=document.getElementById('n');
+  await fetch('/api/items',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n.value})});n.value='';load();};
+load();
+</script>
+</body>
+</html>

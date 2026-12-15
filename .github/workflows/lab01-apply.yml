@@ -1,0 +1,110 @@
+name: lab01 apply
+
+# Two jobs. "plan" runs first, with a read-only role, and shows the plan in the run
+# summary. "apply" waits for a human to approve the production environment, then
+# applies that exact saved plan. If the state changed in between (another apply ran),
+# Terraform refuses the stale plan. It does not notice changes made outside Terraform,
+# such as in the console.
+
+on:
+  push:
+    branches: [main]
+    paths: ["platform/compute/**", "platform/app/**", "platform/templates/**"]
+  workflow_dispatch: {}
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: lab01-compute
+  cancel-in-progress: false   # never cancel an apply half-way
+
+defaults:
+  run:
+    shell: bash               # bash -eo pipefail: a failed command in a pipe fails the step
+
+env:
+  TF_IN_AUTOMATION: "1"
+  STATE_BUCKET: ${{ vars.STATE_BUCKET }}
+  TF_VAR_state_bucket: ${{ vars.STATE_BUCKET }}
+  TF_VAR_permissions_boundary_arn: ${{ vars.BOUNDARY_ARN }}
+  TF_VAR_app_version: ${{ github.sha }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.PLAN_ROLE_ARN }}
+          aws-region: eu-west-2
+      - name: Plan
+        working-directory: platform/compute
+        run: |
+          terraform init -input=false -lockfile=readonly -backend-config="bucket=$STATE_BUCKET"
+          terraform plan -input=false -no-color -out=tfplan | tee plan.txt
+          { echo '### compute plan'; echo '```'; tail -c 60000 plan.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfplan
+          path: platform/compute/tfplan
+          retention-days: 1
+
+  apply:
+    needs: plan
+    runs-on: ubuntu-latest
+    environment: production   # a required reviewer approves here, after reading the plan above
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.APPLY_ROLE_ARN }}
+          aws-region: eu-west-2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tfplan
+          path: platform/compute
+      - name: Apply the approved plan
+        working-directory: platform/compute
+        run: |
+          terraform init -input=false -lockfile=readonly -backend-config="bucket=$STATE_BUCKET"
+          terraform apply -input=false -no-color tfplan
+      - name: Wait for the servers to roll
+        run: |
+          # Terraform starts the instance refresh but does not wait for it.
+          for asg in lab01-web lab01-app; do
+            status=unknown
+            for i in $(seq 1 60); do
+              status=$(aws autoscaling describe-instance-refreshes --auto-scaling-group-name "$asg" \
+                --max-records 1 --query 'InstanceRefreshes[0].Status' --output text)
+              case "$status" in
+                Successful|None) break ;;
+                Failed|Cancelled|RollbackSuccessful|RollbackFailed) break ;;
+              esac
+              sleep 20
+            done
+            echo "$asg: $status"
+            case "$status" in Successful|None) ;; *) echo "instance refresh did not finish cleanly"; exit 1 ;; esac
+          done
+      - name: Smoke test the new version
+        run: |
+          # New version answering, and able to reach the database (/api/ready).
+          for i in $(seq 1 30); do
+            version=$(curl -s https://lab.cybserve.co.uk/api/live | jq -r .version || true)
+            ready=$(curl -s -o /dev/null -w '%{http_code}' https://lab.cybserve.co.uk/api/ready || true)
+            if [ "$version" = "$GITHUB_SHA" ] && [ "$ready" = "200" ]; then
+              echo "serving $version, ready"; exit 0
+            fi
+            sleep 10
+          done
+          echo "new version not serving and ready after 5 minutes"; exit 1

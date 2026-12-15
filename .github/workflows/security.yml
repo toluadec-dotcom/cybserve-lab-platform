@@ -1,0 +1,58 @@
+name: security and IaC checks
+
+# Runs on every pull request and on main: formatting and validation for every stack,
+# secret scanning, and IaC misconfiguration scanning. Scanners run from pinned container
+# images rather than third-party Actions, so fewer outside parties can change this job.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  terraform:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: [dns, shared, compute, ci, eks]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - name: fmt and validate (${{ matrix.stack }})
+        working-directory: platform/${{ matrix.stack }}
+        run: |
+          terraform fmt -check
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform validate
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: gitleaks (full history)
+        run: docker run --rm -v "$PWD:/repo" -w /repo zricethezav/gitleaks:v8.30.1 git --redact --exit-code 1 .
+
+  iac-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Trivy config (Terraform, Kubernetes manifests)
+        # High and critical findings fail the job. Accepted findings are listed, each with
+        # its reason, in .trivyignore.yaml.
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src aquasec/trivy:0.77.0 config \
+            --exit-code 1 --severity HIGH,CRITICAL --ignorefile .trivyignore.yaml platform
