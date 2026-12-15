@@ -20,7 +20,8 @@ security gates every service gets for free, and Git as the record of what runs w
    [cybserve-lab-gitops](https://github.com/toluadec-dotcom/cybserve-lab-gitops). Argo CD
    sees the commit and rolls dev. Jenkins waits until dev reports the new version.
 7. k6 load-tests dev. Too many errors or a slow 95th percentile fails the build.
-8. A person approves the release in Jenkins (30 minutes, then it times out).
+8. A person approves the release in Jenkins. It waits up to 4 hours, holding no build
+   pod while it waits, then times out.
 9. Jenkins checks the signature again on the exact digest, then writes it to
    `envs/prod/image.yaml`. Argo CD rolls prod. Jenkins waits for prod to report it.
 
@@ -40,7 +41,7 @@ Prod runs the same bytes that were tested in dev: the digest is promoted, not re
 | SBOM | Trivy (CycloneDX) | (kept with the build as evidence) |
 | Signature | cosign with a KMS key | signing fails; at release, verification fails |
 | Performance | k6 | over 1% errors, 95th percentile over 400 ms, or checks under 99% |
-| Release | Jenkins approval | nobody approves within 30 minutes |
+| Release | Jenkins approval | nobody approves within 4 hours |
 
 The platform repo has its own gates in GitHub Actions: `terraform fmt` and `validate`
 for every stack, gitleaks over the full history, and Trivy IaC scanning. Accepted
@@ -66,7 +67,9 @@ findings are listed in `.trivyignore.yaml`, each with the reason and what would 
   In a larger setup an artifact repository (Artifactory or Nexus) plays this part.
 - **EKS Pod Identity.** Each workload gets its own IAM role with no stored keys: the app
   can read one database secret; build pods can push to one ECR repository and sign with
-  one key; the load balancer controller and external-dns get only what they need.
+  one key; the load balancer controller and external-dns get only what they need. The
+  Lab 01 GitHub pipeline's role is explicitly denied every EKS action and any write to
+  the Lab 02 image repository, so it can't make itself cluster admin.
 - **Locked-down pods.** The app namespaces only accept pods that meet the "restricted"
   Pod Security level: non-root, no privilege escalation, all Linux capabilities dropped,
   a seccomp profile. The chart also makes the root filesystem read-only. A network

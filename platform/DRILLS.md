@@ -147,15 +147,16 @@ Traps:
 
 ## Lab 02: the first pipeline runs
 
-The first four builds of `cybserve-lab-app` on 15 December. Three of them stopped, each
-for a real reason, and each fix went in as a normal commit.
+The first builds of `cybserve-lab-app` on 15 December. Three of the first four stopped,
+each for a real reason, and each fix went in as a normal commit.
 
 | Build | Started | Stopped at | Why | Fix |
 |---|---|---|---|---|
 | 1 | 06:39 | Build image | The Dockerfile passed a value to a pip option that takes none (`--require-virtualenv=false`) | Removed it, and locked every dependency, including indirect ones, with hashes (`pip-compile --generate-hashes`) |
 | 2 | 06:43 | Image scan (Trivy) | 14 high-severity findings with fixes available: 9 in Debian packages (glibc, OpenSSL, zstd) and 5 in libraries bundled inside pip | Two-stage image, Debian security updates applied, pip removed from the image that runs, base image pinned by digest |
 | 3 | 06:49 | Dev readiness | Every gate passed, the image was signed and Argo CD rolled dev, but pods never became ready: the app user couldn't read the RDS certificate bundle (`ADD --chmod` had created its folder as 0644) | Folder created as 0755 first, and a build step that loads the bundle as the app user, so this fails the build next time |
-| 4 | 06:57 | Waiting for approval | All gates passed. k6: 2,164 requests, 0 failed, 95th percentile 70 ms, 3,246 of 3,246 checks | — |
+| 4 | 06:57 | Approval (timed out at 07:31) | All gates passed. k6: 2,164 requests, 0 failed, 95th percentile 70 ms, 3,246 of 3,246 checks. Nobody approved within the 30-minute window, so the build aborted and nothing reached prod | Approval now waits up to 4 hours; the time limits sit on the stages that hold a build pod |
+| 5 | 07:35 | Waiting for approval | After the review round 5 fixes. All gates passed; image tagged `build-5-62c6898cc6b6`; dev confirmed by 20 answers in a row from the new version; k6: 2,244 requests, 0 failed, 95th percentile 42 ms, 3,366 of 3,366 checks | — |
 
 The gate in build 2 is the point of the exercise: the image built and pushed, and the
 scan refused it before it was signed or deployed.
@@ -177,3 +178,9 @@ policy confirmed in place: from `default`, timed out after 5 seconds. Requests f
 
 **Drift.** At 07:05:23 the dev Deployment was scaled from 2 to 5 by hand. Argo CD put it
 back to 2 at 07:05:27 (self-heal), 4 seconds later. Git decides what runs.
+
+**Who can sign.** The signing key's policy gives `kms:Sign` to the build pods' role only;
+the account statement leaves it out, so no IAM policy can grant it. At 07:30:08 the account
+administrator (`tolu-admin`, AdministratorAccess) tried to sign with the key and got
+`AccessDeniedException ... is not authorized to perform: kms:Sign`. Build 5's pods signed
+with the same key a few minutes later.
