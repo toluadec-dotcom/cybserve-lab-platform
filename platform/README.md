@@ -98,9 +98,10 @@ now carry the boundary. Session Manager commands and the app's secret read still
 after it was added. The IAM policy simulator shows the apply role can create a `lab01-`
 role only with the boundary and pass it only to EC2. It can't remove the boundary, change
 a trust policy, assume a role, edit its own role or the boundary, or create IAM users or
-access keys. Neither workflow has run yet, so `compute` is still applied by hand, and the
-first run has to prove the rest of the permissions, including creating an instance
-profile.
+access keys. The plan workflow has run on a pull request (OIDC into AWS, plan for
+`compute`, all checks green). The apply workflow hasn't run yet: it runs when that pull
+request is merged, so `compute` is still applied by hand, and that first run has to prove
+the rest of the permissions, including creating an instance profile.
 
 ## Known limits, said plainly
 
@@ -115,7 +116,7 @@ profile.
 - No alarms, dashboards or budget alarm yet; RDS error and slow-query logs go to
   CloudWatch, the servers' own logs don't.
 - No tflint, Checkov or `terraform test` in the pipeline yet, and no drift check.
-- Servers may reach any HTTPS or HTTP address through NAT (for packages).
+- Servers may reach any HTTPS address through NAT (for packages). Plain HTTP out is blocked.
 - The access-log bucket lives in `compute`, so a compute rebuild deletes the logs.
 - Writes to `/api/items` are open to anyone on purpose (it's a demo); the WAF rate
   rule limits them.

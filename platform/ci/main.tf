@@ -210,6 +210,48 @@ resource "aws_iam_role_policy" "apply_iam" {
         Resource = "*"
       },
       {
+        # The Lab 01 pipeline has no business in Lab 02. PowerUserAccess would otherwise
+        # let it give itself cluster admin (eks:CreateAccessEntry, AssociateAccessPolicy)
+        # or push images into the Lab 02 repository.
+        Sid      = "StayOutOfLab02"
+        Effect   = "Deny"
+        Action   = ["eks:*"]
+        Resource = "*"
+      },
+      {
+        Sid    = "NoWritesToLab02Images"
+        Effect = "Deny"
+        Action = [
+          "ecr:PutImage", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload",
+          "ecr:BatchDeleteImage", "ecr:DeleteRepository", "ecr:SetRepositoryPolicy", "ecr:PutLifecyclePolicy"
+        ]
+        Resource = "arn:aws:ecr:*:${data.aws_caller_identity.me.account_id}:repository/lab02/*"
+      },
+      {
+        # Root on a cluster node would expose the tokens of pods running there. This
+        # pipeline never needs to run commands on a server, so every Systems Manager route
+        # to one is denied, on any instance: Run Command, Session Manager, State Manager
+        # associations and Automation. (A tag condition can't cover these: associations
+        # and automations can target instances by tag, so no instance is named.)
+        Sid    = "NoRemoteCommands"
+        Effect = "Deny"
+        Action = [
+          "ssm:SendCommand", "ssm:StartSession", "ssm:ResumeSession",
+          "ssm:CreateAssociation", "ssm:CreateAssociationBatch", "ssm:UpdateAssociation",
+          "ssm:StartAssociationsOnce", "ssm:StartAutomationExecution", "ssm:StartChangeRequestExecution"
+        ]
+        Resource = "*"
+      },
+      {
+        # Lab 02's keys (image signing, Kubernetes secrets) carry this tag. Denying every
+        # KMS action on them also stops the role rewriting a key policy or removing the tag.
+        Sid       = "NoUseOfLab02Keys"
+        Effect    = "Deny"
+        Action    = ["kms:*"]
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:ResourceTag/Project" = "cybserve-lab-02" } }
+      },
+      {
         Sid    = "NeverTouchTheCiIdentity"
         Effect = "Deny"
         Action = "iam:*"

@@ -67,9 +67,28 @@ resource "aws_iam_role_policy_attachment" "cluster" {
   policy_arn = "arn:aws:iam::aws:policy/AmazonEKSClusterPolicy"
 }
 
+resource "aws_iam_role_policy" "cluster_encryption" {
+  name = "use-secrets-key"
+  role = aws_iam_role.cluster.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["kms:Encrypt", "kms:Decrypt", "kms:ListGrants", "kms:DescribeKey"]
+      Resource = aws_kms_key.eks_secrets.arn
+    }]
+  })
+}
+
 resource "aws_cloudwatch_log_group" "cluster" {
   name              = "/aws/eks/${local.name}/cluster"
   retention_in_days = 7
+}
+
+resource "aws_kms_key" "eks_secrets" {
+  description             = "Lab 02 EKS secrets envelope encryption"
+  enable_key_rotation     = true
+  deletion_window_in_days = 7
 }
 
 resource "aws_eks_cluster" "main" {
@@ -93,7 +112,15 @@ resource "aws_eks_cluster" "main" {
 
   enabled_cluster_log_types = ["api", "audit", "authenticator"]
 
-  depends_on = [aws_iam_role_policy_attachment.cluster, aws_cloudwatch_log_group.cluster]
+  # Kubernetes Secrets are encrypted with a key this account controls and can audit,
+  # on top of EKS's default encryption.
+  encryption_config {
+    resources = ["secrets"]
+    provider { key_arn = aws_kms_key.eks_secrets.arn }
+  }
+
+  # The role must be able to use the secrets key before EKS will accept encryption_config.
+  depends_on = [aws_iam_role_policy_attachment.cluster, aws_iam_role_policy.cluster_encryption, aws_cloudwatch_log_group.cluster]
 }
 
 # The person running Terraform (and kubectl from CloudShell) is cluster admin.
@@ -107,6 +134,8 @@ resource "aws_eks_access_policy_association" "admin" {
   principal_arn = var.admin_principal_arn
   policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
   access_scope { type = "cluster" }
+  # Both resources only share the principal ARN, so Terraform can't see the order.
+  depends_on = [aws_eks_access_entry.admin]
 }
 
 # ---------------------------------------------------------------- nodes
@@ -145,6 +174,7 @@ resource "aws_eks_node_group" "main" {
   instance_types  = [var.node_instance_type]
   capacity_type   = "ON_DEMAND"
 
+  # No cluster autoscaler is installed, so max_size only matters if one is added.
   scaling_config {
     min_size     = 2
     desired_size = 2
@@ -153,7 +183,50 @@ resource "aws_eks_node_group" "main" {
 
   update_config { max_unavailable = 1 }
 
-  depends_on = [aws_iam_role_policy_attachment.node]
+  # Access changes go in before the node group. On the first build, the node group was
+  # created in the same second as an access entry, policy association and pod identity
+  # associations, and EKS failed it with ClusterUnreachable ("config update").
+  depends_on = [
+    aws_iam_role_policy_attachment.node,
+    aws_eks_access_policy_association.admin,
+    aws_eks_pod_identity_association.app,
+    aws_eks_pod_identity_association.ci_builder,
+    aws_eks_pod_identity_association.lbc,
+    aws_eks_pod_identity_association.external_dns,
+  ]
+
+  lifecycle { ignore_changes = [scaling_config[0].desired_size] }
+}
+
+# Build pods run on their own node. Rootless BuildKit needs seccomp and AppArmor
+# unconfined, so the jenkins namespace can't use a Pod Security level; keeping its pods
+# off the nodes that run the app limits what a bad build could reach. The taint keeps
+# everything else off this node; the build pod template tolerates it and selects it.
+resource "aws_eks_node_group" "builds" {
+  cluster_name    = aws_eks_cluster.main.name
+  node_group_name = "${local.name}-builds"
+  node_role_arn   = aws_iam_role.node.arn
+  subnet_ids      = local.shared.app_subnet_ids
+  ami_type        = "AL2023_x86_64_STANDARD"
+  instance_types  = [var.node_instance_type]
+  capacity_type   = "ON_DEMAND"
+
+  scaling_config {
+    min_size     = 1
+    desired_size = 1
+    max_size     = 2
+  }
+
+  update_config { max_unavailable = 1 }
+
+  labels = { workload = "builds" }
+  taint {
+    key    = "workload"
+    value  = "builds"
+    effect = "NO_SCHEDULE"
+  }
+
+  depends_on = [aws_eks_node_group.main]
 
   lifecycle { ignore_changes = [scaling_config[0].desired_size] }
 }
@@ -210,13 +283,32 @@ resource "aws_ecr_repository" "app" {
 
 resource "aws_ecr_lifecycle_policy" "app" {
   repository = aws_ecr_repository.app.name
+  # Rule 1 keeps the last 20 images promoted to prod (tagged "prod-<n>" at promotion),
+  # so the image prod runs can't expire however many dev builds follow. ECR never lets
+  # a lower-priority rule expire an image that a higher one selected. Rule 2 keeps the
+  # last 20 builds ("build-<n>-<commit>"); cosign's signature artifacts
+  # ("sha256-<digest>.sig") match neither, so they never push an image out.
   policy = jsonencode({
-    rules = [{
-      rulePriority = 1
-      description  = "Keep the last 20 images"
-      selection    = { tagStatus = "any", countType = "imageCountMoreThan", countNumber = 20 }
-      action       = { type = "expire" }
-    }]
+    rules = [
+      {
+        rulePriority = 1
+        description  = "Keep the last 20 prod releases"
+        selection    = { tagStatus = "tagged", tagPatternList = ["prod-*"], countType = "imageCountMoreThan", countNumber = 20 }
+        action       = { type = "expire" }
+      },
+      {
+        rulePriority = 2
+        description  = "Keep the last 20 builds"
+        selection    = { tagStatus = "tagged", tagPatternList = ["build-*"], countType = "imageCountMoreThan", countNumber = 20 }
+        action       = { type = "expire" }
+      },
+      {
+        rulePriority = 3
+        description  = "Remove untagged images after 7 days"
+        selection    = { tagStatus = "untagged", countType = "sinceImagePushed", countUnit = "days", countNumber = 7 }
+        action       = { type = "expire" }
+      },
+    ]
   })
 }
 
@@ -293,6 +385,39 @@ resource "aws_kms_key" "cosign" {
   key_usage                = "SIGN_VERIFY"
   customer_master_key_spec = "ECC_NIST_P256"
   deletion_window_in_days  = 7
+  policy                   = data.aws_iam_policy_document.cosign_key.json
+}
+
+# Only the build pods' role can sign. Account administrators can manage the key and
+# verify with it, but not sign: the account statement leaves out kms:Sign, so no IAM
+# policy, not even AdministratorAccess, grants it. An administrator could still rewrite
+# this key policy (kms:PutKeyPolicy is part of managing the key); that change is
+# recorded in CloudTrail, and the Lab 01 pipeline role is denied every action on Lab 02
+# keys (ci stack).
+data "aws_iam_policy_document" "cosign_key" {
+  statement {
+    sid = "AccountManagesAndVerifies"
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:aws:iam::${data.aws_caller_identity.me.account_id}:root"]
+    }
+    actions = [
+      "kms:Create*", "kms:Describe*", "kms:Enable*", "kms:List*", "kms:Put*",
+      "kms:Update*", "kms:Revoke*", "kms:Disable*", "kms:Get*", "kms:Delete*",
+      "kms:TagResource", "kms:UntagResource", "kms:ScheduleKeyDeletion",
+      "kms:CancelKeyDeletion", "kms:Verify",
+    ]
+    resources = ["*"]
+  }
+  statement {
+    sid = "OnlyBuildPodsSign"
+    principals {
+      type        = "AWS"
+      identifiers = [aws_iam_role.ci_builder.arn]
+    }
+    actions   = ["kms:Sign", "kms:Verify", "kms:GetPublicKey", "kms:DescribeKey"]
+    resources = ["*"]
+  }
 }
 
 resource "aws_kms_alias" "cosign" {
@@ -318,6 +443,37 @@ resource "aws_eks_pod_identity_association" "ci_builder" {
   namespace       = "jenkins"
   service_account = "jenkins-agent"
   role_arn        = aws_iam_role.ci_builder.arn
+}
+
+# Kyverno checks, when a pod is created in lab-dev or lab-prod, that its image was signed
+# by the pipeline's key. To read the signature it needs read-only access to the one ECR
+# repository. It never needs the private key: verification uses the public key.
+resource "aws_iam_role" "kyverno" {
+  name               = "${local.name}-kyverno"
+  assume_role_policy = data.aws_iam_policy_document.pods_assume.json
+}
+
+resource "aws_iam_role_policy" "kyverno" {
+  name = "read-app-image-signatures"
+  role = aws_iam_role.kyverno.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Effect = "Allow", Action = ["ecr:GetAuthorizationToken"], Resource = "*" },
+      {
+        Effect   = "Allow"
+        Action   = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:DescribeImages"]
+        Resource = aws_ecr_repository.app.arn
+      }
+    ]
+  })
+}
+
+resource "aws_eks_pod_identity_association" "kyverno" {
+  cluster_name    = aws_eks_cluster.main.name
+  namespace       = "kyverno"
+  service_account = "kyverno-admission-controller"
+  role_arn        = aws_iam_role.kyverno.arn
 }
 
 # AWS Load Balancer Controller: turns Ingress objects into ALBs. Policy file is the
