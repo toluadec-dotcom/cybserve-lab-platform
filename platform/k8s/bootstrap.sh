@@ -8,7 +8,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 LBC_CHART=3.8.0
-EXTDNS_CHART=${EXTDNS_CHART:-1.23.0}
+EXTDNS_CHART=1.24.0
 ARGOCD_CHART=10.20.12
 JENKINS_CHART=5.15.11
 
