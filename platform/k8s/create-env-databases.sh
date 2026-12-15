@@ -34,5 +34,8 @@ CID=$(aws ssm send-command --region "$REGION" --instance-ids "$IID" \
   --document-name AWS-RunShellScript --comment "lab02: create env databases" \
   --parameters "$PARAMS" --query Command.CommandId --output text)
 aws ssm wait command-executed --region "$REGION" --command-id "$CID" --instance-id "$IID" || true
+STATUS=$(aws ssm get-command-invocation --region "$REGION" --command-id "$CID" --instance-id "$IID" \
+  --query Status --output text)
 aws ssm get-command-invocation --region "$REGION" --command-id "$CID" --instance-id "$IID" \
-  --query '[Status,StandardOutputContent,StandardErrorContent]' --output text
+  --query '[StandardOutputContent,StandardErrorContent]' --output text
+[ "$STATUS" = Success ] || { echo "SSM command finished as $STATUS" >&2; exit 1; }

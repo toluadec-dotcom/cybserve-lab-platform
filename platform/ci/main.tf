@@ -228,6 +228,26 @@ resource "aws_iam_role_policy" "apply_iam" {
         Resource = "arn:aws:ecr:*:${data.aws_caller_identity.me.account_id}:repository/lab02/*"
       },
       {
+        # Root on a cluster node would expose the tokens of pods running there, so no
+        # Session Manager commands or sessions on Lab 02 nodes.
+        Sid      = "NoShellOnLab02Nodes"
+        Effect   = "Deny"
+        Action   = ["ssm:SendCommand", "ssm:StartSession"]
+        Resource = "arn:aws:ec2:*:${data.aws_caller_identity.me.account_id}:instance/*"
+        Condition = {
+          StringEquals = { "ssm:resourceTag/eks:cluster-name" = "lab02" }
+        }
+      },
+      {
+        # Lab 02's keys (image signing, Kubernetes secrets) carry this tag. Denying every
+        # KMS action on them also stops the role rewriting a key policy or removing the tag.
+        Sid       = "NoUseOfLab02Keys"
+        Effect    = "Deny"
+        Action    = ["kms:*"]
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:ResourceTag/Project" = "cybserve-lab-02" } }
+      },
+      {
         Sid    = "NeverTouchTheCiIdentity"
         Effect = "Deny"
         Action = "iam:*"

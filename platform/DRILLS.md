@@ -184,3 +184,18 @@ the account statement leaves it out, so no IAM policy can grant it. At 07:30:08 
 administrator (`tolu-admin`, AdministratorAccess) tried to sign with the key and got
 `AccessDeniedException ... is not authorized to perform: kms:Sign`. Build 5's pods signed
 with the same key a few minutes later.
+
+**The cluster refuses images that skipped the pipeline.** Server-side dry runs at
+07:49:24, each sent through every admission check without creating anything:
+
+| Pod image (namespace `lab-dev`) | Result |
+|---|---|
+| Build 5's digest, signed by the pipeline | Admitted |
+| Build 2's digest: in the app repository, but never signed (the image scan stopped it) | Refused by Kyverno: "The app image must be signed by the pipeline's KMS key" |
+| `public.ecr.aws/docker/library/busybox:1.37` | Refused by the admission policy: "lab-dev and lab-prod run only …/lab02/app, by digest" |
+| The app image by tag (`build-5-62c6898cc6b6`), not digest | Refused by the admission policy |
+
+**The Lab 01 pipeline can't reach into Lab 02.** IAM policy simulator for
+`lab01-gha-apply` at 07:53:34: `ssm:SendCommand` and `ssm:StartSession` on a Lab 02 node,
+`eks:CreateAccessEntry`, `eks:AssociateAccessPolicy`, and `kms:PutKeyPolicy`, `kms:Sign`
+and `kms:Decrypt` on a Lab 02 key all return `explicitDeny`.

@@ -4,7 +4,9 @@ useDefault = true
 
 # Jenkins plugin pins ("- name:version", e.g. "- credentials-binding:728.v902a_273b_8947")
 # look like API keys to the generic rule. Only whole lines of exactly that shape are
-# exempt; any other line, in any file, is still scanned.
+# exempt; any other line is still scanned. The exemption applies in every file (a
+# path-scoped version skipped the whole file), so a real key written as "- name:1..."
+# would be missed: the shape is unusual enough to accept that.
 [[allowlists]]
 description = "Jenkins plugin version pins"
 regexTarget = "line"

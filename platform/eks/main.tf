@@ -174,6 +174,7 @@ resource "aws_eks_node_group" "main" {
   instance_types  = [var.node_instance_type]
   capacity_type   = "ON_DEMAND"
 
+  # No cluster autoscaler is installed, so max_size only matters if one is added.
   scaling_config {
     min_size     = 2
     desired_size = 2
@@ -282,18 +283,27 @@ resource "aws_ecr_repository" "app" {
 
 resource "aws_ecr_lifecycle_policy" "app" {
   repository = aws_ecr_repository.app.name
-  # Counts release images only (tags "build-<n>-<commit>"), so cosign's signature
-  # artifacts ("sha256-<digest>.sig") never push a running image's signature out.
+  # Rule 1 keeps the last 20 images promoted to prod (tagged "prod-<n>" at promotion),
+  # so the image prod runs can't expire however many dev builds follow. ECR never lets
+  # a lower-priority rule expire an image that a higher one selected. Rule 2 keeps the
+  # last 20 builds ("build-<n>-<commit>"); cosign's signature artifacts
+  # ("sha256-<digest>.sig") match neither, so they never push an image out.
   policy = jsonencode({
     rules = [
       {
         rulePriority = 1
-        description  = "Keep the last 20 release images"
-        selection    = { tagStatus = "tagged", tagPatternList = ["build-*"], countType = "imageCountMoreThan", countNumber = 20 }
+        description  = "Keep the last 20 prod releases"
+        selection    = { tagStatus = "tagged", tagPatternList = ["prod-*"], countType = "imageCountMoreThan", countNumber = 20 }
         action       = { type = "expire" }
       },
       {
         rulePriority = 2
+        description  = "Keep the last 20 builds"
+        selection    = { tagStatus = "tagged", tagPatternList = ["build-*"], countType = "imageCountMoreThan", countNumber = 20 }
+        action       = { type = "expire" }
+      },
+      {
+        rulePriority = 3
         description  = "Remove untagged images after 7 days"
         selection    = { tagStatus = "untagged", countType = "sinceImagePushed", countUnit = "days", countNumber = 7 }
         action       = { type = "expire" }
@@ -379,8 +389,11 @@ resource "aws_kms_key" "cosign" {
 }
 
 # Only the build pods' role can sign. Account administrators can manage the key and
-# verify with it, but not sign: the account root statement deliberately leaves out
-# kms:Sign, so no IAM policy (not even AdministratorAccess) can grant it.
+# verify with it, but not sign: the account statement leaves out kms:Sign, so no IAM
+# policy, not even AdministratorAccess, grants it. An administrator could still rewrite
+# this key policy (kms:PutKeyPolicy is part of managing the key); that change is
+# recorded in CloudTrail, and the Lab 01 pipeline role is denied every action on Lab 02
+# keys (ci stack).
 data "aws_iam_policy_document" "cosign_key" {
   statement {
     sid = "AccountManagesAndVerifies"

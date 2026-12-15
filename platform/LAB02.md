@@ -7,8 +7,8 @@ security gates every service gets for free, and Git as the record of what runs w
 ## How a change reaches prod
 
 1. A change is merged to `main` in [cybserve-lab-app](https://github.com/toluadec-dotcom/cybserve-lab-app).
-   Jenkins checks for new commits every 2 minutes. It polls because it isn't on the
-   internet, so GitHub can't call it.
+   Jenkins checks for new commits every 2 minutes. It polls because it only accepts
+   connections from the admin's IP address, so GitHub can't call it.
 2. The app's `Jenkinsfile` is a few lines of settings. The stages come from the shared
    library [cybserve-jenkins-library](https://github.com/toluadec-dotcom/cybserve-jenkins-library),
    so every service runs the same gates and a fix to the pipeline is made once.
@@ -42,6 +42,8 @@ Prod runs the same bytes that were tested in dev: the digest is promoted, not re
 | Signature | cosign with a KMS key | signing fails; at release, verification fails |
 | Performance | k6 | over 1% errors, 95th percentile over 400 ms, or checks under 99% |
 | Release | Jenkins approval | nobody approves within 4 hours |
+| Admission | Kubernetes admission policy | a pod in `lab-dev` or `lab-prod` names any image other than the app repository by digest |
+| Admission | Kyverno | a pod's image isn't signed by the pipeline's KMS key |
 
 The platform repo has its own gates in GitHub Actions: `terraform fmt` and `validate`
 for every stack, gitleaks over the full history, and Trivy IaC scanning. Accepted
@@ -50,8 +52,9 @@ findings are listed in `.trivyignore.yaml`, each with the reason and what would 
 ## Why it's built this way
 
 - **Shared library, short Jenkinsfile.** Every service that calls the library gets the
-  same gates, and a new service needs about ten lines. Calling it is a convention, not
-  yet enforced: see known limits.
+  same gates, and a new service needs about ten lines. The platform, not the service,
+  chooses the library version. Whatever a Jenkinsfile does, the cluster only admits
+  images the pipeline signed (below).
 - **Rootless BuildKit.** No Docker daemon and no privileged container. Kaniko was
   archived in June 2025, so it isn't used.
 - **Deploy by digest through Git.** Tags can be moved; digests can't. The pipeline only
@@ -65,17 +68,25 @@ findings are listed in `.trivyignore.yaml`, each with the reason and what would 
   private images; the trade-off is noted under known limits.
 - **ECR as the artifact store.** Immutable tags, scan on push, the last 20 images kept.
   In a larger setup an artifact repository (Artifactory or Nexus) plays this part.
-- **EKS Pod Identity.** Each workload gets its own IAM role with no stored keys: the app
-  can read one database secret; build pods can push to one ECR repository and sign with
+- **EKS Pod Identity.** Each workload's service account maps to an IAM role, with no
+  stored keys. Dev and prod share the app role, which can read one database secret; build pods can push to one ECR repository and sign with
   one key; the load balancer controller and external-dns get only what they need. The
-  Lab 01 GitHub pipeline's role is explicitly denied every EKS action and any write to
-  the Lab 02 image repository, so it can't make itself cluster admin.
+  Lab 01 GitHub pipeline's role is denied every EKS API action, any write to the Lab 02
+  image repository, any use of the Lab 02 KMS keys, and Session Manager on the
+  cluster's nodes. It still has broad EC2 rights in the same account, so a separate AWS
+  account per lab is the stronger answer.
 - **Locked-down pods.** The app namespaces only accept pods that meet the "restricted"
   Pod Security level: non-root, no privilege escalation, all Linux capabilities dropped,
   a seccomp profile. The chart also makes the root filesystem read-only. A network
   policy lets only the load balancer and the pipeline's tests reach the app.
+- **The cluster checks every app image.** In `lab-dev` and `lab-prod`, a built-in
+  Kubernetes admission policy accepts only the app's ECR repository, by digest, and
+  Kyverno accepts only digests signed by the pipeline's KMS key, using the public key
+  alone. Both fail closed: if Kyverno is down, new app pods wait.
+- **Builds run on their own nodes.** Build pods need seccomp and AppArmor unconfined, so
+  they run on a separate node group with a taint that keeps every other pod off it.
 - **Dev isn't on the internet.** The pipeline tests it inside the cluster. Prod is public
-  behind the Lab 01 web application firewall.
+  behind the Lab 01 web application firewall once its first release is approved.
 - **One database per environment** on the shared RDS instance. Dev and prod are kept
   apart by configuration, not by permission: both sign in as the same user (see known
   limits).
@@ -104,16 +115,22 @@ kubectl -n jenkins get secret jenkins -o jsonpath='{.data.jenkins-admin-password
 kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
 ```
 
+## Running cost
+
+About $0.45 an hour while it's up, at on-demand London prices: the EKS control plane
+($0.10), three t3.large nodes (about $0.28 together) and two load balancers (about
+$0.06). It shares the Lab 01 VPC, NAT gateways and database, which are costed there.
+
 ## Known limits
 
-- **The gates are a convention, not enforced.** A service's Jenkinsfile could leave the
-  library out; the GitOps deploy key is available to every job; and the cluster runs any
-  image Git names, signed or not. Next: an admission policy that only admits images
-  signed by the pipeline's key (Kyverno `verifyImages` or Sigstore policy-controller),
-  and the deploy key scoped to the platform's own jobs.
-- **Builds share nodes with the apps.** Rootless BuildKit needs seccomp and AppArmor
-  unconfined, so the `jenkins` namespace has no Pod Security level. In production,
-  builds get their own tainted node group, or run outside the cluster.
+- **Every job shares one build identity.** All Jenkins jobs run as the same service
+  account, so a Jenkinsfile that left the library out could still sign an image and
+  use the GitOps deploy key. The cluster only checks that the pipeline's key signed it,
+  not which job. In production: an identity and credentials per job or folder, and
+  signatures that record the job that built the image.
+- **The build nodes have no Pod Security level.** The `jenkins` namespace has to allow
+  unconfined seccomp for BuildKit. The taint keeps app pods off those nodes, but a build
+  pod could still ask for more than it needs.
 - **One RDS instance, and the master user.** Lab 01, dev and prod share one instance and
   the app signs in as the RDS master user, so dev could reach prod's database if it was
   told to. In production: an instance per environment and a least-privilege user per
@@ -125,8 +142,8 @@ kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.pas
 - **One approver.** In this lab the same person writes and approves a change. In a team,
   approval belongs to a separate group.
 - **Polling, not webhooks.** Up to 2 minutes before a build starts, and a few minutes
-  before Argo CD sees a release commit. Neither tool is on the internet, so GitHub
-  can't call them.
+  before Argo CD sees a release commit. Both only accept connections from the admin's
+  IP address, so GitHub can't call them.
 - **Admin access by one IP address.** If the home broadband address changes, run the
   bootstrap again with the new address.
 - **Public images pulled anonymously.** Docker Hub allows 100 anonymous pulls per 6 hours

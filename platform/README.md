@@ -98,9 +98,10 @@ now carry the boundary. Session Manager commands and the app's secret read still
 after it was added. The IAM policy simulator shows the apply role can create a `lab01-`
 role only with the boundary and pass it only to EC2. It can't remove the boundary, change
 a trust policy, assume a role, edit its own role or the boundary, or create IAM users or
-access keys. Neither workflow has run yet, so `compute` is still applied by hand, and the
-first run has to prove the rest of the permissions, including creating an instance
-profile.
+access keys. The plan workflow has run on a pull request (OIDC into AWS, plan for
+`compute`, all checks green). The apply workflow hasn't run yet: it runs when that pull
+request is merged, so `compute` is still applied by hand, and that first run has to prove
+the rest of the permissions, including creating an instance profile.
 
 ## Known limits, said plainly
 
