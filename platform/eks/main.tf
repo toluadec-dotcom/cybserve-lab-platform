@@ -197,6 +197,39 @@ resource "aws_eks_node_group" "main" {
   lifecycle { ignore_changes = [scaling_config[0].desired_size] }
 }
 
+# Build pods run on their own node. Rootless BuildKit needs seccomp and AppArmor
+# unconfined, so the jenkins namespace can't use a Pod Security level; keeping its pods
+# off the nodes that run the app limits what a bad build could reach. The taint keeps
+# everything else off this node; the build pod template tolerates it and selects it.
+resource "aws_eks_node_group" "builds" {
+  cluster_name    = aws_eks_cluster.main.name
+  node_group_name = "${local.name}-builds"
+  node_role_arn   = aws_iam_role.node.arn
+  subnet_ids      = local.shared.app_subnet_ids
+  ami_type        = "AL2023_x86_64_STANDARD"
+  instance_types  = [var.node_instance_type]
+  capacity_type   = "ON_DEMAND"
+
+  scaling_config {
+    min_size     = 1
+    desired_size = 1
+    max_size     = 2
+  }
+
+  update_config { max_unavailable = 1 }
+
+  labels = { workload = "builds" }
+  taint {
+    key    = "workload"
+    value  = "builds"
+    effect = "NO_SCHEDULE"
+  }
+
+  depends_on = [aws_eks_node_group.main]
+
+  lifecycle { ignore_changes = [scaling_config[0].desired_size] }
+}
+
 resource "aws_eks_addon" "core" {
   for_each     = toset(["vpc-cni", "kube-proxy", "coredns", "eks-pod-identity-agent"])
   cluster_name = aws_eks_cluster.main.name
@@ -397,6 +430,37 @@ resource "aws_eks_pod_identity_association" "ci_builder" {
   namespace       = "jenkins"
   service_account = "jenkins-agent"
   role_arn        = aws_iam_role.ci_builder.arn
+}
+
+# Kyverno checks, when a pod is created in lab-dev or lab-prod, that its image was signed
+# by the pipeline's key. To read the signature it needs read-only access to the one ECR
+# repository. It never needs the private key: verification uses the public key.
+resource "aws_iam_role" "kyverno" {
+  name               = "${local.name}-kyverno"
+  assume_role_policy = data.aws_iam_policy_document.pods_assume.json
+}
+
+resource "aws_iam_role_policy" "kyverno" {
+  name = "read-app-image-signatures"
+  role = aws_iam_role.kyverno.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Effect = "Allow", Action = ["ecr:GetAuthorizationToken"], Resource = "*" },
+      {
+        Effect   = "Allow"
+        Action   = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:DescribeImages"]
+        Resource = aws_ecr_repository.app.arn
+      }
+    ]
+  })
+}
+
+resource "aws_eks_pod_identity_association" "kyverno" {
+  cluster_name    = aws_eks_cluster.main.name
+  namespace       = "kyverno"
+  service_account = "kyverno-admission-controller"
+  role_arn        = aws_iam_role.kyverno.arn
 }
 
 # AWS Load Balancer Controller: turns Ingress objects into ALBs. Policy file is the
