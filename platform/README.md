@@ -115,7 +115,7 @@ profile.
 - No alarms, dashboards or budget alarm yet; RDS error and slow-query logs go to
   CloudWatch, the servers' own logs don't.
 - No tflint, Checkov or `terraform test` in the pipeline yet, and no drift check.
-- Servers may reach any HTTPS or HTTP address through NAT (for packages).
+- Servers may reach any HTTPS address through NAT (for packages). Plain HTTP out is blocked.
 - The access-log bucket lives in `compute`, so a compute rebuild deletes the logs.
 - Writes to `/api/items` are open to anyone on purpose (it's a demo); the WAF rate
   rule limits them.

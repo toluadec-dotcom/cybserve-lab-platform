@@ -7,9 +7,11 @@ Two labs on AWS (eu-west-2), built with Terraform, tested by breaking them on pu
 | **Lab 01** | Three-tier app: WAF, public ALB, nginx, internal ALB, Flask, MySQL 8.4 on RDS Multi-AZ. Auto Scaling groups across two zones. | GitHub Actions: plan on pull request, approved apply of the saved plan, OIDC into AWS |
 | **Lab 02** | The same app on EKS, delivered the way a platform team runs services: Jenkins shared library, Argo CD, Helm. | Jenkins: secret, code, dependency and image scans; SBOM; KMS-signed images; GitOps deploy to dev; k6 performance gate; approved promotion of the same digest to prod |
 
-Both labs share one VPC and one database. Start with [platform/README.md](platform/README.md)
-(design, decisions, known limits) and [platform/DRILLS.md](platform/DRILLS.md)
-(what was broken, and what happened).
+Both labs share one VPC and one RDS instance; each Lab 02 environment has its own
+database on it. Start with [platform/README.md](platform/README.md) (Lab 01 design,
+decisions, known limits), [platform/LAB02.md](platform/LAB02.md) (the Kubernetes
+delivery path) and [platform/DRILLS.md](platform/DRILLS.md) (what was broken, and what
+happened).
 
 ## Repositories
 
