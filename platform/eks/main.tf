@@ -182,7 +182,17 @@ resource "aws_eks_node_group" "main" {
 
   update_config { max_unavailable = 1 }
 
-  depends_on = [aws_iam_role_policy_attachment.node]
+  # Access changes go in before the node group. On the first build, the node group was
+  # created in the same second as an access entry, policy association and pod identity
+  # associations, and EKS failed it with ClusterUnreachable ("config update").
+  depends_on = [
+    aws_iam_role_policy_attachment.node,
+    aws_eks_access_policy_association.admin,
+    aws_eks_pod_identity_association.app,
+    aws_eks_pod_identity_association.ci_builder,
+    aws_eks_pod_identity_association.lbc,
+    aws_eks_pod_identity_association.external_dns,
+  ]
 
   lifecycle { ignore_changes = [scaling_config[0].desired_size] }
 }

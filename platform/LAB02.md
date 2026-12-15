@@ -1,0 +1,119 @@
+# Lab 02: the app on EKS, delivered through Jenkins and Argo CD
+
+Lab 01 runs the app on EC2 behind load balancers. Lab 02 runs the same app on Kubernetes
+and delivers it the way a platform team supports many services: one shared pipeline,
+security gates every service gets for free, and Git as the record of what runs where.
+
+## How a change reaches prod
+
+1. A change is merged to `main` in [cybserve-lab-app](https://github.com/toluadec-dotcom/cybserve-lab-app).
+   Jenkins checks for new commits every 2 minutes. It polls because it isn't on the
+   internet, so GitHub can't call it.
+2. The app's `Jenkinsfile` is a few lines of settings. The stages come from the shared
+   library [cybserve-jenkins-library](https://github.com/toluadec-dotcom/cybserve-jenkins-library),
+   so every service runs the same gates and a fix to the pipeline is made once.
+3. Each build runs in a short-lived pod in the `jenkins` namespace. Each tool has its
+   own pinned image. The Jenkins controller runs no builds itself.
+4. The gates below run in order. Any failure stops the build.
+5. The image is built and pushed to ECR by digest, scanned, given an SBOM and signed.
+6. Jenkins writes the new digest to `envs/dev/image.yaml` in
+   [cybserve-lab-gitops](https://github.com/toluadec-dotcom/cybserve-lab-gitops). Argo CD
+   sees the commit and rolls dev. Jenkins waits until dev reports the new version.
+7. k6 load-tests dev. Too many errors or a slow 95th percentile fails the build.
+8. A person approves the release in Jenkins (30 minutes, then it times out).
+9. Jenkins checks the signature again on the exact digest, then writes it to
+   `envs/prod/image.yaml`. Argo CD rolls prod. Jenkins waits for prod to report it.
+
+Prod runs the same bytes that were tested in dev: the digest is promoted, not rebuilt.
+
+## The gates
+
+| Gate | Tool | Fails the build when |
+|---|---|---|
+| Secrets in Git history | gitleaks | any secret is found in any commit |
+| Code | Bandit | a medium or high finding |
+| Code | Semgrep (`p/python` rules) | any finding |
+| Dependencies | pip-audit | a pinned package has a known vulnerability |
+| Dockerfile | Trivy config | a high or critical misconfiguration |
+| Tests | pytest | a test fails, or coverage drops below 80% |
+| Image | Trivy image | a high or critical vulnerability that has a fix |
+| SBOM | Trivy (CycloneDX) | (kept with the build as evidence) |
+| Signature | cosign with a KMS key | signing fails; at release, verification fails |
+| Performance | k6 | over 1% errors, 95th percentile over 400 ms, or checks under 99% |
+| Release | Jenkins approval | nobody approves within 30 minutes |
+
+The platform repo has its own gates in GitHub Actions: `terraform fmt` and `validate`
+for every stack, gitleaks over the full history, and Trivy IaC scanning. Accepted
+findings are listed in `.trivyignore.yaml`, each with the reason and what would remove it.
+
+## Why it's built this way
+
+- **Shared library, short Jenkinsfile.** Services can't skip a gate by editing their own
+  pipeline. A new service needs about ten lines.
+- **Rootless BuildKit.** No Docker daemon and no privileged container. Kaniko was
+  archived in June 2025, so it isn't used.
+- **Deploy by digest through Git.** Tags can be moved; digests can't. The pipeline only
+  ever writes `image.yaml`. People change `values.yaml` by pull request. Git history
+  shows who released what, when, and from which build.
+- **Argo CD pulls.** No cluster credentials sit in Jenkins. If someone changes the
+  cluster by hand, Argo CD puts it back (self-heal).
+- **cosign with KMS.** The signing key never leaves KMS. The build pods' role is the
+  only workload role allowed to sign. Signatures are not sent to the public transparency log, because that would
+  publish details of private images; the trade-off is noted under known limits.
+- **ECR as the artifact store.** Immutable tags, scan on push, the last 20 images kept.
+  In a larger setup an artifact repository (Artifactory or Nexus) plays this part.
+- **EKS Pod Identity.** Each workload gets its own IAM role with no stored keys: the app
+  can read one database secret; build pods can push to one ECR repository and sign with
+  one key; the load balancer controller and external-dns get only what they need.
+- **Locked-down pods.** The app namespaces only accept "restricted" pods: non-root,
+  read-only root filesystem, all Linux capabilities dropped. A network policy lets only
+  the load balancer and the pipeline's tests reach the app.
+- **Dev isn't on the internet.** The pipeline tests it inside the cluster. Prod is public
+  behind the Lab 01 web application firewall.
+- **One database per environment** on the shared RDS instance, so a dev release can't
+  touch prod data.
+- **Kubernetes Secrets encrypted with this account's KMS key**, on top of EKS's own
+  encryption.
+
+## Running it
+
+From CloudShell, in this repo:
+
+```bash
+terraform -chdir=platform/eks init -backend-config=bucket=<state bucket>
+terraform -chdir=platform/eks apply
+platform/k8s/create-env-databases.sh
+platform/k8s/env-values.sh dev  > ../cybserve-lab-gitops/envs/dev/values.yaml
+platform/k8s/env-values.sh prod > ../cybserve-lab-gitops/envs/prod/values.yaml
+# commit and push the GitOps repo, create the jenkins/gitops-deploy-key secret, then:
+ADMIN_CIDR=<your IP>/32 GITOPS_DIR=../cybserve-lab-gitops platform/k8s/bootstrap.sh
+```
+
+Jenkins and Argo CD are only reachable from `ADMIN_CIDR`. Get their admin passwords from
+the cluster when you need them:
+
+```bash
+kubectl -n jenkins get secret jenkins -o jsonpath='{.data.jenkins-admin-password}' | base64 -d; echo
+kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
+```
+
+## Known limits
+
+- **One RDS instance, and the master user.** Lab 01, dev and prod share one instance and
+  the app signs in as the RDS master user. In production: an instance per environment
+  and a least-privilege user per service, ideally with IAM database authentication.
+- **Public cluster endpoint.** Every call still needs IAM, but the endpoint is reachable
+  from anywhere so CloudShell can use it. In production: private endpoint only, reached
+  through a VPN or a CloudShell VPC environment.
+- **No transparency log for signatures.** Verification relies on the KMS public key alone.
+- **One approver.** In this lab the same person writes and approves a change. In a team,
+  approval belongs to a separate group.
+- **Polling, not webhooks.** Up to 2 minutes' delay before a build starts.
+- **Admin access by one IP address.** If the home broadband address changes, run the
+  bootstrap again with the new address.
+- **Public images pulled anonymously.** Docker Hub allows 100 anonymous pulls per 6 hours
+  per IP. A team would pull through an ECR pull-through cache or an artifact repository.
+
+## Evidence
+
+Pipeline runs and drill results are recorded in [DRILLS.md](DRILLS.md).
