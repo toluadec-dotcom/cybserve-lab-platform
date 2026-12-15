@@ -22,6 +22,8 @@ db:
   secretArn: ${db_secret}
 ingress:
   enabled: false
+networkPolicy:
+  loadBalancerCidrs: []   # no load balancer in dev: only the pipeline's tests get in
 EOF
     ;;
   prod)
