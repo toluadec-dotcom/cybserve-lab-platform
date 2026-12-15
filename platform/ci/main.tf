@@ -27,7 +27,7 @@ provider "aws" {
 variable "github_subject" {
   description = "OIDC subject prefix for the platform repo: repo:OWNER@OWNER_ID/REPO@REPO_ID"
   type        = string
-  default     = "repo:toluadec-dotcom@232123784/cybserve-lab-platform@REPO_ID"
+  default     = "repo:toluadec-dotcom@232123784/cybserve-lab-platform@1497317354"
 }
 
 variable "state_bucket" {
