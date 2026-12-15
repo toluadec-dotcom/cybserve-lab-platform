@@ -3,6 +3,9 @@
 # Run from CloudShell after `terraform apply` in platform/eks. Safe to run again.
 #   ADMIN_CIDR=203.0.113.10/32 GITOPS_DIR=/path/to/cybserve-lab-gitops ./bootstrap.sh
 set -euo pipefail
+for t in aws terraform kubectl helm envsubst python3; do
+  command -v "$t" >/dev/null || { echo "missing tool: $t (envsubst is in the gettext package)"; exit 1; }
+done
 : "${ADMIN_CIDR:?set ADMIN_CIDR to your public IP /32}"
 : "${GITOPS_DIR:?set GITOPS_DIR to a clone of the GitOps repo}"
 HERE=$(cd "$(dirname "$0")" && pwd)
