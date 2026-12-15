@@ -65,6 +65,8 @@ helm upgrade --install jenkins jenkins/jenkins -n jenkins --version "$JENKINS_CH
 helm upgrade --install kyverno kyverno/kyverno -n kyverno --create-namespace \
   --version "$KYVERNO_CHART" --wait --set admissionController.replicas=2
 kubectl apply -f "$HERE/image-policy.yaml"
+# Every pod Jenkins starts must run on the build nodes, unprivileged (build-pod-policy.yaml).
+kubectl apply -f "$HERE/build-pod-policy.yaml"
 
 envsubst < "$HERE/admin-ingress.yaml" | kubectl apply -f -
 kubectl apply -f "$GITOPS_DIR/argocd/project.yaml"

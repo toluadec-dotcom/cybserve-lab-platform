@@ -1,0 +1,56 @@
+# Admission rule for the jenkins namespace. Build pods need seccomp and AppArmor
+# unconfined for rootless BuildKit, so they must run on the build node group, away from
+# the apps, Argo CD and the Jenkins controller. The taint on those nodes keeps other pods
+# off them; this rule makes every pod that Jenkins starts go there, and refuses the
+# settings a build never needs: privileged containers, host paths, and the host's
+# network, process or IPC namespaces.
+#
+# The Jenkins controller itself is created by the StatefulSet controller and is left out
+# by checking who made the request, not by a label, because a job could copy a label.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: jenkins-build-pods
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [pods]
+  matchConditions:
+    - name: not-the-controller
+      expression: "request.userInfo.username != 'system:serviceaccount:kube-system:statefulset-controller'"
+  validations:
+    - expression: >-
+        has(object.spec.nodeSelector) && 'workload' in object.spec.nodeSelector &&
+        object.spec.nodeSelector['workload'] == 'builds'
+      message: "Pods in jenkins must run on the build nodes (nodeSelector workload: builds)."
+    - expression: >-
+        !(has(object.spec.hostNetwork) && object.spec.hostNetwork) &&
+        !(has(object.spec.hostPID) && object.spec.hostPID) &&
+        !(has(object.spec.hostIPC) && object.spec.hostIPC)
+      message: "Pods in jenkins may not use the host's network, process or IPC namespaces."
+    - expression: >-
+        !has(object.spec.volumes) || object.spec.volumes.all(v, !has(v.hostPath))
+      message: "Pods in jenkins may not mount host paths."
+    - expression: >-
+        object.spec.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) &&
+        (!has(object.spec.initContainers) ||
+         object.spec.initContainers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged))
+      message: "Pods in jenkins may not run privileged containers."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: jenkins-build-pods
+spec:
+  policyName: jenkins-build-pods
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: [jenkins]

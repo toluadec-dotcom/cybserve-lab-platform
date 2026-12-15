@@ -1,7 +1,9 @@
 # Admission rules for lab-dev and lab-prod. A pod there may only run the app image from
 # the Lab 02 ECR repository, by digest (1, built into Kubernetes), and only a digest the
-# pipeline signed with its KMS key (2, Kyverno). So an image that skipped the pipeline
-# is refused even if someone writes its digest into the GitOps repo.
+# pipeline's KMS key signed (2, Kyverno). So an image that wasn't signed with that key
+# is refused even if someone writes its digest into the GitOps repo. Both rules cover
+# init containers and debug (ephemeral) containers as well. Any Jenkins job can use the
+# signing key today (see LAB02.md, known limits).
 # Both fail closed: if Kyverno is down, new pods in these namespaces aren't admitted.
 # The key below is the public half of alias/lab02-cosign; publishing it is safe.
 
@@ -17,12 +19,14 @@ spec:
       - apiGroups: [""]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
-        resources: [pods]
+        resources: [pods, pods/ephemeralcontainers]
   validations:
     - expression: >-
         object.spec.containers.all(c, c.image.startsWith('226031876177.dkr.ecr.eu-west-2.amazonaws.com/lab02/app@sha256:')) &&
         (!has(object.spec.initContainers) ||
-         object.spec.initContainers.all(c, c.image.startsWith('226031876177.dkr.ecr.eu-west-2.amazonaws.com/lab02/app@sha256:')))
+         object.spec.initContainers.all(c, c.image.startsWith('226031876177.dkr.ecr.eu-west-2.amazonaws.com/lab02/app@sha256:'))) &&
+        (!has(object.spec.ephemeralContainers) ||
+         object.spec.ephemeralContainers.all(c, c.image.startsWith('226031876177.dkr.ecr.eu-west-2.amazonaws.com/lab02/app@sha256:')))
       message: "lab-dev and lab-prod run only 226031876177.dkr.ecr.eu-west-2.amazonaws.com/lab02/app, by digest."
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -60,7 +64,7 @@ spec:
       - apiGroups: [""]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
-        resources: [pods]
+        resources: [pods, pods/ephemeralcontainers]
   matchImageReferences:
     - glob: "226031876177.dkr.ecr.eu-west-2.amazonaws.com/lab02/app*"
   validationConfigurations:
@@ -83,5 +87,9 @@ spec:
           insecureIgnoreSCT: true
   validations:
     - expression: >-
-        images.containers.map(image, verifyImageSignatures(image, [attestors.pipeline])).all(e, e > 0)
+        images.containers.all(image, verifyImageSignatures(image, [attestors.pipeline]) > 0) &&
+        (!('initContainers' in images) ||
+         images.initContainers.all(image, verifyImageSignatures(image, [attestors.pipeline]) > 0)) &&
+        (!('ephemeralContainers' in images) ||
+         images.ephemeralContainers.all(image, verifyImageSignatures(image, [attestors.pipeline]) > 0))
       message: "The app image must be signed by the pipeline's KMS key."

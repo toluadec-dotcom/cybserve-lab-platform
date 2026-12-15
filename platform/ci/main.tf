@@ -228,15 +228,19 @@ resource "aws_iam_role_policy" "apply_iam" {
         Resource = "arn:aws:ecr:*:${data.aws_caller_identity.me.account_id}:repository/lab02/*"
       },
       {
-        # Root on a cluster node would expose the tokens of pods running there, so no
-        # Session Manager commands or sessions on Lab 02 nodes.
-        Sid      = "NoShellOnLab02Nodes"
-        Effect   = "Deny"
-        Action   = ["ssm:SendCommand", "ssm:StartSession"]
-        Resource = "arn:aws:ec2:*:${data.aws_caller_identity.me.account_id}:instance/*"
-        Condition = {
-          StringEquals = { "ssm:resourceTag/eks:cluster-name" = "lab02" }
-        }
+        # Root on a cluster node would expose the tokens of pods running there. This
+        # pipeline never needs to run commands on a server, so every Systems Manager route
+        # to one is denied, on any instance: Run Command, Session Manager, State Manager
+        # associations and Automation. (A tag condition can't cover these: associations
+        # and automations can target instances by tag, so no instance is named.)
+        Sid    = "NoRemoteCommands"
+        Effect = "Deny"
+        Action = [
+          "ssm:SendCommand", "ssm:StartSession", "ssm:ResumeSession",
+          "ssm:CreateAssociation", "ssm:CreateAssociationBatch", "ssm:UpdateAssociation",
+          "ssm:StartAssociationsOnce", "ssm:StartAutomationExecution", "ssm:StartChangeRequestExecution"
+        ]
+        Resource = "*"
       },
       {
         # Lab 02's keys (image signing, Kubernetes secrets) carry this tag. Denying every

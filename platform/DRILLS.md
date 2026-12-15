@@ -185,7 +185,7 @@ administrator (`tolu-admin`, AdministratorAccess) tried to sign with the key and
 `AccessDeniedException ... is not authorized to perform: kms:Sign`. Build 5's pods signed
 with the same key a few minutes later.
 
-**The cluster refuses images that skipped the pipeline.** Server-side dry runs at
+**The cluster refuses images not signed with the pipeline's key.** Server-side dry runs at
 07:49:24, each sent through every admission check without creating anything:
 
 | Pod image (namespace `lab-dev`) | Result |
@@ -199,3 +199,26 @@ with the same key a few minutes later.
 `lab01-gha-apply` at 07:53:34: `ssm:SendCommand` and `ssm:StartSession` on a Lab 02 node,
 `eks:CreateAccessEntry`, `eks:AssociateAccessPolicy`, and `kms:PutKeyPolicy`, `kms:Sign`
 and `kms:Decrypt` on a Lab 02 key all return `explicitDeny`.
+
+**Init and debug containers are checked too (08:10).** Server-side dry runs in `lab-dev`
+after both rules were extended:
+
+| Test | Result |
+|---|---|
+| Signed app image, no init container | Admitted |
+| Signed app image, with build 2's unsigned digest as an init container | Refused by Kyverno |
+| Signed app image, with busybox as an init container | Refused by the admission policy |
+| Debug container (busybox) added to a running dev pod | Refused by the admission policy |
+| Debug container using build 2's unsigned digest | Refused by Kyverno |
+| Debug container using build 5's signed digest | Admitted |
+| The live dev Deployment re-submitted unchanged | Admitted |
+
+A debug container must also meet Pod Security "restricted": the first attempts, without
+a security context, were refused by Pod Security before either check ran.
+
+**The Lab 01 pipeline can't run commands on any server (08:10).** IAM policy simulator for
+`lab01-gha-apply`: `ssm:SendCommand`, `ssm:StartSession`, `ssm:CreateAssociation`,
+`ssm:UpdateAssociation`, `ssm:StartAutomationExecution` and `ssm:StartAssociationsOnce`
+all return `explicitDeny`. `ec2:DescribeInstances`, `autoscaling:StartInstanceRefresh`
+and `ssm:GetParameter` are still allowed.
+
