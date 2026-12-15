@@ -156,7 +156,8 @@ each for a real reason, and each fix went in as a normal commit.
 | 2 | 06:43 | Image scan (Trivy) | 14 high-severity findings with fixes available: 9 in Debian packages (glibc, OpenSSL, zstd) and 5 in libraries bundled inside pip | Two-stage image, Debian security updates applied, pip removed from the image that runs, base image pinned by digest |
 | 3 | 06:49 | Dev readiness | Every gate passed, the image was signed and Argo CD rolled dev, but pods never became ready: the app user couldn't read the RDS certificate bundle (`ADD --chmod` had created its folder as 0644) | Folder created as 0755 first, and a build step that loads the bundle as the app user, so this fails the build next time |
 | 4 | 06:57 | Approval (timed out at 07:31) | All gates passed. k6: 2,164 requests, 0 failed, 95th percentile 70 ms, 3,246 of 3,246 checks. Nobody approved within the 30-minute window, so the build aborted and nothing reached prod | Approval now waits up to 4 hours; the time limits sit on the stages that hold a build pod |
-| 5 | 07:35 | Waiting for approval | After the review round 5 fixes. All gates passed; image tagged `build-5-62c6898cc6b6`; dev confirmed by 20 answers in a row from the new version; k6: 2,244 requests, 0 failed, 95th percentile 42 ms, 3,366 of 3,366 checks | — |
+| 5 | 07:35 | Released to prod (10:10) | After the review round 5 fixes. All gates passed; image tagged `build-5-62c6898cc6b6`; dev confirmed by 20 answers in a row from the new version; k6: 2,244 requests, 0 failed, 95th percentile 42 ms, 3,366 of 3,366 checks. Approved at 10:04. The prod stage's pod then couldn't be scheduled (below) | The pipeline library now sends every build pod, prod stage included, to the build node group |
+| 6 | 10:10 | Waiting for approval | First run of the new library (381bf1f): milestones, the GitOps order check, the re-check after k6. Same app commit, rebuilt, so a new digest (`sha256:7164156c…`). Dev released at 10:13 and confirmed by 20 answers in a row; k6: 2,248 requests, 95th percentile 43 ms, 3,372 of 3,372 checks; dev still on this build after the test (10:14) | — |
 
 The gate in build 2 is the point of the exercise: the image built and pushed, and the
 scan refused it before it was signed or deployed.
@@ -241,3 +242,34 @@ A throwaway StatefulSet with no node selector got its pod (event `SuccessfulCrea
 the exemption for pods the StatefulSet controller creates works on EKS; that's how the
 Jenkins controller pod is made. `kubectl auth can-i` for Jenkins' service account:
 `create statefulsets` no, `create pods` yes, `create pods/ephemeralcontainers` yes.
+
+**Prod's first release (build 5), 10:04 to 10:13.** Approved in Jenkins at 10:04:28.
+The prod stage's pod stayed Pending: `0/3 nodes are available: 1 node(s) had untolerated
+taint(s), 2 Insufficient cpu`. Build 5 ran the library from before the build node group
+existed, so its pod had no toleration for the build node, and the main nodes no longer
+had 1.35 vCPU free after Kyverno was added (1,140m and 740m of 1,930m requested). The
+build node's taint was lifted at 10:08, the pod was scheduled there within seconds, and
+the taint was put back at 10:08:03. Then:
+
+- 10:09:07 cosign verified the signature on the digest again.
+- 10:09:09 Jenkins committed the release to `envs/prod/image.yaml` (`6e5d973`).
+- 10:10:33 prod served `62c6898cc6b6` 20 times in a row; build 5 finished SUCCESS.
+- Argo CD `lab-prod`: Synced and Healthy at `6e5d973`; both prod pods admitted by the
+  image checks and running on the main nodes.
+- From outside, through the prod load balancer at 10:13: `/api/whoami` returned
+  `62c6898cc6b6`; a script-injection test got 403 from the WAF; plain HTTP got a 301 to
+  HTTPS; the certificate verified.
+
+The lesson: a capacity shortfall showed up only at release time. Next step: a cluster
+autoscaler or spare capacity on the main nodes, and an alert on pods stuck in Pending.
+
+DNS trap seen here: Route 53 had the `k8s` record at 10:12, but CloudShell's resolver
+still answered "no such name" because it had looked the name up a few minutes earlier,
+before external-dns created it, and cached the negative answer. Testing through the load
+balancer's address (`curl --resolve`) showed prod was already serving.
+
+**Build pod rule switched on (10:11).** Applied to `jenkins` right after build 5
+finished. Server-side dry runs: a pod on the build nodes was admitted; a pod without the
+`workload: builds` node selector was refused. The Jenkins controller pod was still
+running. Build 6's first pod started just before the rule went live, so its prod-stage
+pod will be the first build pod the rule checks.

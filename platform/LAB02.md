@@ -105,11 +105,11 @@ findings are listed in `.trivyignore.yaml`, each with the reason and what would 
   privileged containers, host paths, and the host's network, process and IPC
   namespaces, including in debug containers. The Jenkins controller is exempt: the
   rule checks who created the pod (the StatefulSet controller), not a label a job could
-  copy. Tested at 08:22 in a scratch namespace, including the exemption. It is switched
-  on for `jenkins` once build 5 has released, because build 5 runs the older library,
-  whose build pods don't yet select the build nodes.
+  copy. Tested at 08:22 in a scratch namespace, including the exemption, and switched
+  on for `jenkins` at 10:11, once build 5 (which ran the older library, whose build pods
+  didn't select the build nodes) had released.
 - **Dev isn't on the internet.** The pipeline tests it inside the cluster. Prod is public
-  behind the Lab 01 web application firewall once its first release is approved.
+  behind the Lab 01 web application firewall.
 - **One database per environment** on the shared RDS instance. Dev and prod are kept
   apart by configuration, not by permission: both sign in as the same user (see known
   limits).
@@ -156,6 +156,9 @@ $0.06). It shares the Lab 01 VPC, NAT gateways and database, which are costed th
   and host access, but a build pod can still run as root and add Linux capabilities, on
   nodes shared by every job. In production: a hardened build runtime (for example,
   builds in their own short-lived VMs) and a node per trust level.
+- **Version checks compare the Git commit.** Two builds of the same commit report the
+  same version, so the checks after a release can't tell them apart; the digest in the
+  GitOps repo is what shows which build runs.
 - **Prod can't be restarted from its stage.** "Restart from stage" on Deploy to prod
   loses the digest the earlier stages found, so the signature check fails and nothing is
   released. Start a new build instead.
