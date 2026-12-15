@@ -28,11 +28,14 @@ security gates every service gets for free, and Git as the record of what runs w
    `envs/prod/image.yaml`. Argo CD rolls prod. Jenkins waits for prod to report it, then
    tags the digest `prod-<build>` in ECR so the clean-up rule keeps it.
 
-Builds can run at the same time, and two rules keep releases in order. Jenkins
-milestones: approving a build stops any older build still waiting for approval, and an
+Builds can overlap, and two rules keep releases in order. (The one build node fits one
+build pod, so a second build's pod waits until it's free; a build waiting for approval
+holds no pod.) Jenkins milestones: approving a build stops any older build still waiting for approval, and an
 older build approved later stops at that point; a build that has passed approval is
 never stopped by a newer one. And the GitOps step won't move an environment back to an
 older build number, so two releases racing to Git can't leave the older one running.
+These rules, the dev re-check after k6 and the `prod-<build>` tag were added after
+build 5 started; build 6 is their first run.
 
 Prod runs the same bytes that were tested in dev: the digest is promoted, not rebuilt.
 
@@ -100,8 +103,11 @@ findings are listed in `.trivyignore.yaml`, each with the reason and what would 
   it (the per-node agents, such as networking, still run there). An admission rule in
   the `jenkins` namespace makes every pod Jenkins starts use those nodes, and refuses
   privileged containers, host paths, and the host's network, process and IPC
-  namespaces. The Jenkins controller is exempt: the rule checks who created the pod
-  (the StatefulSet controller), not a label a job could copy.
+  namespaces, including in debug containers. The Jenkins controller is exempt: the
+  rule checks who created the pod (the StatefulSet controller), not a label a job could
+  copy. Tested at 08:22 in a scratch namespace, including the exemption. It is switched
+  on for `jenkins` once build 5 has released, because build 5 runs the older library,
+  whose build pods don't yet select the build nodes.
 - **Dev isn't on the internet.** The pipeline tests it inside the cluster. Prod is public
   behind the Lab 01 web application firewall once its first release is approved.
 - **One database per environment** on the shared RDS instance. Dev and prod are kept
@@ -150,6 +156,9 @@ $0.06). It shares the Lab 01 VPC, NAT gateways and database, which are costed th
   and host access, but a build pod can still run as root and add Linux capabilities, on
   nodes shared by every job. In production: a hardened build runtime (for example,
   builds in their own short-lived VMs) and a node per trust level.
+- **Prod can't be restarted from its stage.** "Restart from stage" on Deploy to prod
+  loses the digest the earlier stages found, so the signature check fails and nothing is
+  released. Start a new build instead.
 - **Release order uses Jenkins build numbers.** The GitOps step compares the build number
   in each environment's `image.yaml`. If the Jenkins job were ever recreated, its numbers
   would restart and releases would be refused until a reviewed GitOps commit reset

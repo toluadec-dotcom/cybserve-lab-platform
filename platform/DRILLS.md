@@ -222,3 +222,23 @@ a security context, were refused by Pod Security before either check ran.
 all return `explicitDeny`. `ec2:DescribeInstances`, `autoscaling:StartInstanceRefresh`
 and `ssm:GetParameter` are still allowed.
 
+**Build pods are held to the build nodes (08:22 to 08:24).** The `jenkins` rule was tested
+before being switched on, with a test binding on a scratch namespace that was then
+deleted. Dry runs:
+
+| Pod | Result |
+|---|---|
+| On the build nodes, nothing special | Admitted |
+| No `workload: builds` node selector | Refused |
+| A privileged container | Refused |
+| A host path volume | Refused |
+| `hostNetwork: true` | Refused |
+| `hostPID: true` | Refused |
+| A privileged debug container added to a running pod | Refused |
+| An unprivileged debug container | Admitted |
+
+A throwaway StatefulSet with no node selector got its pod (event `SuccessfulCreate`), so
+the exemption for pods the StatefulSet controller creates works on EKS; that's how the
+Jenkins controller pod is made. `kubectl auth can-i` for Jenkins' service account:
+`create statefulsets` no, `create pods` yes, `create pods/ephemeralcontainers` yes.
+

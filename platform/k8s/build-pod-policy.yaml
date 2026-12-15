@@ -7,6 +7,11 @@
 #
 # The Jenkins controller itself is created by the StatefulSet controller and is left out
 # by checking who made the request, not by a label, because a job could copy a label.
+# That also exempts any other StatefulSet in jenkins; only cluster admins can create one
+# there (the Jenkins service account can't). Tested at 08:22 with a throwaway StatefulSet.
+#
+# Jenkins' service account can add debug (ephemeral) containers to pods, so those are
+# checked too: none may be privileged.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -19,13 +24,18 @@ spec:
         apiVersions: [v1]
         operations: [CREATE]
         resources: [pods]
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [UPDATE]
+        resources: [pods/ephemeralcontainers]
   matchConditions:
     - name: not-the-controller
       expression: "request.userInfo.username != 'system:serviceaccount:kube-system:statefulset-controller'"
   validations:
     - expression: >-
-        has(object.spec.nodeSelector) && 'workload' in object.spec.nodeSelector &&
-        object.spec.nodeSelector['workload'] == 'builds'
+        request.operation != 'CREATE' ||
+        (has(object.spec.nodeSelector) && 'workload' in object.spec.nodeSelector &&
+         object.spec.nodeSelector['workload'] == 'builds')
       message: "Pods in jenkins must run on the build nodes (nodeSelector workload: builds)."
     - expression: >-
         !(has(object.spec.hostNetwork) && object.spec.hostNetwork) &&
@@ -38,7 +48,9 @@ spec:
     - expression: >-
         object.spec.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) &&
         (!has(object.spec.initContainers) ||
-         object.spec.initContainers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged))
+         object.spec.initContainers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged)) &&
+        (!has(object.spec.ephemeralContainers) ||
+         object.spec.ephemeralContainers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged))
       message: "Pods in jenkins may not run privileged containers."
 ---
 apiVersion: admissionregistration.k8s.io/v1
