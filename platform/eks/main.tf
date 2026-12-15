@@ -119,7 +119,8 @@ resource "aws_eks_cluster" "main" {
     provider { key_arn = aws_kms_key.eks_secrets.arn }
   }
 
-  depends_on = [aws_iam_role_policy_attachment.cluster, aws_cloudwatch_log_group.cluster]
+  # The role must be able to use the secrets key before EKS will accept encryption_config.
+  depends_on = [aws_iam_role_policy_attachment.cluster, aws_iam_role_policy.cluster_encryption, aws_cloudwatch_log_group.cluster]
 }
 
 # The person running Terraform (and kubectl from CloudShell) is cluster admin.
@@ -133,6 +134,8 @@ resource "aws_eks_access_policy_association" "admin" {
   principal_arn = var.admin_principal_arn
   policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
   access_scope { type = "cluster" }
+  # Both resources only share the principal ARN, so Terraform can't see the order.
+  depends_on = [aws_eks_access_entry.admin]
 }
 
 # ---------------------------------------------------------------- nodes
