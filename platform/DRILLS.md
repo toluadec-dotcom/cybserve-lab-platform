@@ -222,7 +222,7 @@ a security context, were refused by Pod Security before either check ran.
 all return `explicitDeny`. `ec2:DescribeInstances`, `autoscaling:StartInstanceRefresh`
 and `ssm:GetParameter` are still allowed.
 
-**Build pods are held to the build nodes (08:22 to 08:24).** The `jenkins` rule was tested
+**The build pod rule works, tested 08:22 to 08:24, before it is switched on for `jenkins`.** The `jenkins` rule was tested
 before being switched on, with a test binding on a scratch namespace that was then
 deleted. Dry runs:
 
@@ -241,4 +241,3 @@ A throwaway StatefulSet with no node selector got its pod (event `SuccessfulCrea
 the exemption for pods the StatefulSet controller creates works on EKS; that's how the
 Jenkins controller pod is made. `kubectl auth can-i` for Jenkins' service account:
 `create statefulsets` no, `create pods` yes, `create pods/ephemeralcontainers` yes.
-
