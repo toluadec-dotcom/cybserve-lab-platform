@@ -17,11 +17,12 @@ JENKINS_CHART=5.15.11
 
 cd "$HERE/../eks"
 CLUSTER=$(terraform output -raw cluster_name)
-export ZONE=$(terraform output -raw zone_name)
-export CERT_ARN=$(terraform output -raw certificate_arn)
-export PUBLIC_SUBNETS=$(terraform output -json public_subnet_ids | python3 -c 'import sys,json;print(",".join(json.load(sys.stdin)))')
+# Assign, then export: "export X=$(cmd)" would hide a failed command from set -e.
+ZONE=$(terraform output -raw zone_name)
+CERT_ARN=$(terraform output -raw certificate_arn)
+PUBLIC_SUBNETS=$(terraform output -json public_subnet_ids | python3 -c 'import sys,json;print(",".join(json.load(sys.stdin)))')
 VPC_ID=$(terraform output -raw vpc_id)
-export ADMIN_CIDR
+export ZONE CERT_ARN PUBLIC_SUBNETS ADMIN_CIDR
 
 aws eks update-kubeconfig --name "$CLUSTER" --alias lab02 >/dev/null
 kubectl apply -f "$HERE/storageclass-gp3.yaml"

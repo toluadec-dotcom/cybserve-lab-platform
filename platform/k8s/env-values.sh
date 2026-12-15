@@ -15,7 +15,7 @@ case "$env" in
   dev)
     cat <<EOF
 # Dev. Not on the internet: the pipeline tests it inside the cluster, and people reach
-# it with "kubectl -n lab-dev port-forward svc/lab-app 8080:80".
+# it with "kubectl -n lab-dev port-forward svc/lab-app 8080:5000".
 db:
   host: ${db_host}
   name: lab_dev

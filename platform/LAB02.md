@@ -12,8 +12,8 @@ security gates every service gets for free, and Git as the record of what runs w
 2. The app's `Jenkinsfile` is a few lines of settings. The stages come from the shared
    library [cybserve-jenkins-library](https://github.com/toluadec-dotcom/cybserve-jenkins-library),
    so every service runs the same gates and a fix to the pipeline is made once.
-3. Each build runs in a short-lived pod in the `jenkins` namespace. Each tool has its
-   own pinned image. The Jenkins controller runs no builds itself.
+3. Each build runs in a short-lived pod in the `jenkins` namespace. Each tool runs in
+   its own image, pinned by version. The Jenkins controller runs no builds itself.
 4. The gates below run in order. Any failure stops the build.
 5. The image is built and pushed to ECR by digest, scanned, given an SBOM and signed.
 6. Jenkins writes the new digest to `envs/dev/image.yaml` in
@@ -48,8 +48,9 @@ findings are listed in `.trivyignore.yaml`, each with the reason and what would 
 
 ## Why it's built this way
 
-- **Shared library, short Jenkinsfile.** Services can't skip a gate by editing their own
-  pipeline. A new service needs about ten lines.
+- **Shared library, short Jenkinsfile.** Every service that calls the library gets the
+  same gates, and a new service needs about ten lines. Calling it is a convention, not
+  yet enforced: see known limits.
 - **Rootless BuildKit.** No Docker daemon and no privileged container. Kaniko was
   archived in June 2025, so it isn't used.
 - **Deploy by digest through Git.** Tags can be moved; digests can't. The pipeline only
@@ -57,21 +58,24 @@ findings are listed in `.trivyignore.yaml`, each with the reason and what would 
   shows who released what, when, and from which build.
 - **Argo CD pulls.** No cluster credentials sit in Jenkins. If someone changes the
   cluster by hand, Argo CD puts it back (self-heal).
-- **cosign with KMS.** The signing key never leaves KMS. The build pods' role is the
-  only workload role allowed to sign. Signatures are not sent to the public transparency log, because that would
-  publish details of private images; the trade-off is noted under known limits.
+- **cosign with KMS.** The signing key never leaves KMS, and its key policy lets only the
+  build pods' role sign. Jenkins checks the signature again before prod. Signatures are
+  not sent to the public transparency log, because that would publish details of
+  private images; the trade-off is noted under known limits.
 - **ECR as the artifact store.** Immutable tags, scan on push, the last 20 images kept.
   In a larger setup an artifact repository (Artifactory or Nexus) plays this part.
 - **EKS Pod Identity.** Each workload gets its own IAM role with no stored keys: the app
   can read one database secret; build pods can push to one ECR repository and sign with
   one key; the load balancer controller and external-dns get only what they need.
-- **Locked-down pods.** The app namespaces only accept "restricted" pods: non-root,
-  read-only root filesystem, all Linux capabilities dropped. A network policy lets only
-  the load balancer and the pipeline's tests reach the app.
+- **Locked-down pods.** The app namespaces only accept pods that meet the "restricted"
+  Pod Security level: non-root, no privilege escalation, all Linux capabilities dropped,
+  a seccomp profile. The chart also makes the root filesystem read-only. A network
+  policy lets only the load balancer and the pipeline's tests reach the app.
 - **Dev isn't on the internet.** The pipeline tests it inside the cluster. Prod is public
   behind the Lab 01 web application firewall.
-- **One database per environment** on the shared RDS instance, so a dev release can't
-  touch prod data.
+- **One database per environment** on the shared RDS instance. Dev and prod are kept
+  apart by configuration, not by permission: both sign in as the same user (see known
+  limits).
 - **Kubernetes Secrets encrypted with this account's KMS key**, on top of EKS's own
   encryption.
 
@@ -99,16 +103,27 @@ kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.pas
 
 ## Known limits
 
+- **The gates are a convention, not enforced.** A service's Jenkinsfile could leave the
+  library out; the GitOps deploy key is available to every job; and the cluster runs any
+  image Git names, signed or not. Next: an admission policy that only admits images
+  signed by the pipeline's key (Kyverno `verifyImages` or Sigstore policy-controller),
+  and the deploy key scoped to the platform's own jobs.
+- **Builds share nodes with the apps.** Rootless BuildKit needs seccomp and AppArmor
+  unconfined, so the `jenkins` namespace has no Pod Security level. In production,
+  builds get their own tainted node group, or run outside the cluster.
 - **One RDS instance, and the master user.** Lab 01, dev and prod share one instance and
-  the app signs in as the RDS master user. In production: an instance per environment
-  and a least-privilege user per service, ideally with IAM database authentication.
+  the app signs in as the RDS master user, so dev could reach prod's database if it was
+  told to. In production: an instance per environment and a least-privilege user per
+  service, ideally with IAM database authentication.
 - **Public cluster endpoint.** Every call still needs IAM, but the endpoint is reachable
   from anywhere so CloudShell can use it. In production: private endpoint only, reached
   through a VPN or a CloudShell VPC environment.
 - **No transparency log for signatures.** Verification relies on the KMS public key alone.
 - **One approver.** In this lab the same person writes and approves a change. In a team,
   approval belongs to a separate group.
-- **Polling, not webhooks.** Up to 2 minutes' delay before a build starts.
+- **Polling, not webhooks.** Up to 2 minutes before a build starts, and a few minutes
+  before Argo CD sees a release commit. Neither tool is on the internet, so GitHub
+  can't call them.
 - **Admin access by one IP address.** If the home broadband address changes, run the
   bootstrap again with the new address.
 - **Public images pulled anonymously.** Docker Hub allows 100 anonymous pulls per 6 hours

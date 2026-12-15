@@ -1,0 +1,11 @@
+# gitleaks settings for this repo: the default rules, plus one narrow exception.
+[extend]
+useDefault = true
+
+# Jenkins plugin pins ("- name:version", e.g. "- credentials-binding:728.v902a_273b_8947")
+# look like API keys to the generic rule. Only whole lines of exactly that shape are
+# exempt; any other line, in any file, is still scanned.
+[[allowlists]]
+description = "Jenkins plugin version pins"
+regexTarget = "line"
+regexes = ['''^\s+- [a-z0-9-]+:[0-9][A-Za-z0-9._-]*\s*$''']

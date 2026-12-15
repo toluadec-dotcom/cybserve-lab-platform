@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Creates one database per Kubernetes environment (lab_dev, lab_prod) on the shared
-# Lab 01 RDS instance, so a dev deploy can never change prod's data. Must run before
-# the first pipeline run: the app's readiness check needs its database.
+# Lab 01 RDS instance, so dev and prod data are kept apart. This is separation by
+# configuration only: both sign in as the same RDS user. Must run before the first
+# pipeline run: the app's readiness check needs its database.
 #
 # The SQL runs on a Lab 01 app server through SSM Run Command, over TLS, with the
 # RDS-managed secret. No SSH, and the database port is never opened to CloudShell.

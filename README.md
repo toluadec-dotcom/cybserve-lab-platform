@@ -7,6 +7,10 @@ Two labs on AWS (eu-west-2), built with Terraform, tested by breaking them on pu
 | **Lab 01** | Three-tier app: WAF, public ALB, nginx, internal ALB, Flask, MySQL 8.4 on RDS Multi-AZ. Auto Scaling groups across two zones. | GitHub Actions: plan on pull request, approved apply of the saved plan, OIDC into AWS |
 | **Lab 02** | The same app on EKS, delivered the way a platform team runs services: Jenkins shared library, Argo CD, Helm. | Jenkins: secret, code, dependency and image scans; SBOM; KMS-signed images; GitOps deploy to dev; k6 performance gate; approved promotion of the same digest to prod |
 
+Status, 15 December: Lab 01's plan workflow has run on a pull request; its approved
+apply runs for the first time when that pull request is merged. Lab 02's pipeline has
+released to dev; prod's first release is waiting for approval.
+
 Both labs share one VPC and one RDS instance; each Lab 02 environment has its own
 database on it. Start with [platform/README.md](platform/README.md) (Lab 01 design,
 decisions, known limits), [platform/LAB02.md](platform/LAB02.md) (the Kubernetes

@@ -117,7 +117,8 @@ controller:
               - name: cybserve-pipeline
                 defaultVersion: main
                 implicit: false
-                allowVersionOverride: true
+                # Services can't pick another branch of the library from their Jenkinsfile.
+                allowVersionOverride: false
                 retriever:
                   modernSCM:
                     scm:

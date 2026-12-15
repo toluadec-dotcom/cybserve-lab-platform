@@ -249,13 +249,23 @@ resource "aws_ecr_repository" "app" {
 
 resource "aws_ecr_lifecycle_policy" "app" {
   repository = aws_ecr_repository.app.name
+  # Counts release images only (tags "build-<n>-<commit>"), so cosign's signature
+  # artifacts ("sha256-<digest>.sig") never push a running image's signature out.
   policy = jsonencode({
-    rules = [{
-      rulePriority = 1
-      description  = "Keep the last 20 images"
-      selection    = { tagStatus = "any", countType = "imageCountMoreThan", countNumber = 20 }
-      action       = { type = "expire" }
-    }]
+    rules = [
+      {
+        rulePriority = 1
+        description  = "Keep the last 20 release images"
+        selection    = { tagStatus = "tagged", tagPatternList = ["build-*"], countType = "imageCountMoreThan", countNumber = 20 }
+        action       = { type = "expire" }
+      },
+      {
+        rulePriority = 2
+        description  = "Remove untagged images after 7 days"
+        selection    = { tagStatus = "untagged", countType = "sinceImagePushed", countUnit = "days", countNumber = 7 }
+        action       = { type = "expire" }
+      },
+    ]
   })
 }
 
@@ -332,6 +342,36 @@ resource "aws_kms_key" "cosign" {
   key_usage                = "SIGN_VERIFY"
   customer_master_key_spec = "ECC_NIST_P256"
   deletion_window_in_days  = 7
+  policy                   = data.aws_iam_policy_document.cosign_key.json
+}
+
+# Only the build pods' role can sign. Account administrators can manage the key and
+# verify with it, but not sign: the account root statement deliberately leaves out
+# kms:Sign, so no IAM policy (not even AdministratorAccess) can grant it.
+data "aws_iam_policy_document" "cosign_key" {
+  statement {
+    sid = "AccountManagesAndVerifies"
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:aws:iam::${data.aws_caller_identity.me.account_id}:root"]
+    }
+    actions = [
+      "kms:Create*", "kms:Describe*", "kms:Enable*", "kms:List*", "kms:Put*",
+      "kms:Update*", "kms:Revoke*", "kms:Disable*", "kms:Get*", "kms:Delete*",
+      "kms:TagResource", "kms:UntagResource", "kms:ScheduleKeyDeletion",
+      "kms:CancelKeyDeletion", "kms:Verify",
+    ]
+    resources = ["*"]
+  }
+  statement {
+    sid = "OnlyBuildPodsSign"
+    principals {
+      type        = "AWS"
+      identifiers = [aws_iam_role.ci_builder.arn]
+    }
+    actions   = ["kms:Sign", "kms:Verify", "kms:GetPublicKey", "kms:DescribeKey"]
+    resources = ["*"]
+  }
 }
 
 resource "aws_kms_alias" "cosign" {

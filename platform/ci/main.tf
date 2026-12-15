@@ -210,6 +210,24 @@ resource "aws_iam_role_policy" "apply_iam" {
         Resource = "*"
       },
       {
+        # The Lab 01 pipeline has no business in Lab 02. PowerUserAccess would otherwise
+        # let it give itself cluster admin (eks:CreateAccessEntry, AssociateAccessPolicy)
+        # or push images into the Lab 02 repository.
+        Sid      = "StayOutOfLab02"
+        Effect   = "Deny"
+        Action   = ["eks:*"]
+        Resource = "*"
+      },
+      {
+        Sid    = "NoWritesToLab02Images"
+        Effect = "Deny"
+        Action = [
+          "ecr:PutImage", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload",
+          "ecr:BatchDeleteImage", "ecr:DeleteRepository", "ecr:SetRepositoryPolicy", "ecr:PutLifecyclePolicy"
+        ]
+        Resource = "arn:aws:ecr:*:${data.aws_caller_identity.me.account_id}:repository/lab02/*"
+      },
+      {
         Sid    = "NeverTouchTheCiIdentity"
         Effect = "Deny"
         Action = "iam:*"
