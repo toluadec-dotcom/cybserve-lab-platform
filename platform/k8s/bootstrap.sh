@@ -37,7 +37,10 @@ helm repo update >/dev/null
 helm upgrade --install aws-load-balancer-controller eks/aws-load-balancer-controller \
   -n kube-system --version "$LBC_CHART" --wait \
   --set clusterName="$CLUSTER" --set region=eu-west-2 --set vpcId="$VPC_ID" \
-  --set serviceAccount.name=aws-load-balancer-controller
+  --set serviceAccount.name=aws-load-balancer-controller \
+  --set keepTLSSecret=true
+# keepTLSSecret: without it every upgrade makes a new webhook certificate while the
+# running pods still serve the old one, and creating any Service fails until they restart.
 
 helm upgrade --install external-dns external-dns/external-dns \
   -n kube-system --version "$EXTDNS_CHART" --wait \
