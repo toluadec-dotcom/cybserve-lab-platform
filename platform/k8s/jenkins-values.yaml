@@ -4,6 +4,9 @@
 controller:
   numExecutors: 0
   serviceType: ClusterIP
+  # Sets the Jenkins URL in the chart's own configuration-as-code. Setting it again in a
+  # script here makes the two conflict, and Jenkins refuses to start.
+  jenkinsUrl: https://jenkins.lab.cybserve.co.uk/
   javaOpts: "-Xms512m -Xmx1g"
   resources:
     requests: { cpu: 500m, memory: 1Gi }
@@ -30,10 +33,6 @@ controller:
       loggedInUsersCanDoAnything:
         allowAnonymousRead: false
     configScripts:
-      location: |
-        unclassified:
-          location:
-            url: https://jenkins.lab.cybserve.co.uk/
       library: |
         unclassified:
           globalLibraries:
