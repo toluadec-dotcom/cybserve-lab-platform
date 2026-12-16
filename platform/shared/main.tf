@@ -399,9 +399,18 @@ resource "aws_db_instance" "main" {
   copy_tags_to_snapshot     = true
   deletion_protection       = var.db_deletion_protection
   skip_final_snapshot       = false
-  final_snapshot_identifier = "${local.name}-mysql-final"
+  final_snapshot_identifier = var.final_snapshot_identifier
+
+  # Set only when the database is rebuilt from a snapshot (platform/ops/resume.sh).
+  snapshot_identifier = var.restore_snapshot_identifier
 
   apply_immediately = true
+
+  lifecycle {
+    # A restore happens only when the database is created. Changing the snapshot name
+    # later must never replace the live database (Terraform would destroy it to do so).
+    ignore_changes = [snapshot_identifier]
+  }
 }
 
 output "vpc_id" {
