@@ -44,6 +44,10 @@ if [ -z "${SNAPSHOT:-}" ]; then
   SNAPSHOT=$(aws rds describe-db-snapshots --db-instance-identifier "$DB_ID" --snapshot-type manual \
     --query 'reverse(sort_by(DBSnapshots[?Status==`available` && (starts_with(DBSnapshotIdentifier,`lab01-mysql-pause-`) || DBSnapshotIdentifier==`lab01-mysql-final`)], &SnapshotCreateTime))[0].DBSnapshotIdentifier' --output text)
   [ "$SNAPSHOT" != None ] || SNAPSHOT=""
+  # shellcheck disable=SC2016
+  pending=$(aws rds describe-db-snapshots --db-instance-identifier "$DB_ID" --snapshot-type manual \
+    --query 'DBSnapshots[?Status!=`available` && starts_with(DBSnapshotIdentifier,`lab01-mysql-pause-`)].DBSnapshotIdentifier' --output text)
+  [ -z "$pending" ] || die "pause snapshot $pending isn't finished yet; wait until it shows 'available' in RDS > Snapshots, then run again"
 fi
 
 # Who runs kubectl: the access entry must name an IAM role or user, not a session.
@@ -116,11 +120,14 @@ say "3. Lab 02: the eks stack, with the kept image signing key"
 # Options must come before an import's address and ID, so -var goes straight after the command.
 tfeks() { local cmd=$1; shift; tf eks "$cmd" -var "admin_principal_arn=$ADMIN_PRINCIPAL_ARN" "$@"; }
 key_id=${COSIGN_KEY_ID:-}
-[ -n "$key_id" ] || key_id=$(aws kms describe-key --key-id alias/lab02-cosign --query KeyMetadata.KeyId --output text 2>/dev/null || true)
+if [ -z "$key_id" ]; then
+  key_id=$(aws_or_missing NotFoundException kms describe-key --key-id alias/lab02-cosign --query KeyMetadata.KeyId --output text)
+  [ "$key_id" != missing ] || key_id=""
+fi
 if [ -n "$key_id" ] && ! in_state eks aws_kms_key.cosign; then
-  key_state=$(aws kms describe-key --key-id "$key_id" --query KeyMetadata.KeyState --output text 2>/dev/null || echo Missing)
+  key_state=$(aws_or_missing NotFoundException kms describe-key --key-id "$key_id" --query KeyMetadata.KeyState --output text)
   case "$key_state" in
-    Missing) key_id="" ;;
+    missing) key_id="" ;;
     Enabled) ;;
     PendingDeletion)
       ask_yes "The signing key $key_id is scheduled for deletion. Cancel that and keep using it?" || die "stopped"
@@ -131,14 +138,18 @@ if [ -n "$key_id" ] && ! in_state eks aws_kms_key.cosign; then
   esac
   [ -z "$key_id" ] || tfeks import aws_kms_key.cosign "$key_id"
 fi
-if ! in_state eks aws_kms_alias.cosign && aws kms describe-key --key-id alias/lab02-cosign >/dev/null 2>&1; then
-  tfeks import aws_kms_alias.cosign alias/lab02-cosign
+# The alias is taken back only when it points at the kept key; otherwise the apply makes it.
+if [ -n "$key_id" ] && ! in_state eks aws_kms_alias.cosign; then
+  alias_target=$(aws_or_missing NotFoundException kms describe-key --key-id alias/lab02-cosign --query KeyMetadata.KeyId --output text)
+  if [ "$alias_target" = "$key_id" ]; then tfeks import aws_kms_alias.cosign alias/lab02-cosign
+  elif [ "$alias_target" != missing ]; then die "alias/lab02-cosign points at $alias_target, not the kept key $key_id; check KMS before going on"
+  fi
 fi
 [ -n "$key_id" ] || warn "No signing key found. Terraform will make a new one; see the public key check after the apply."
 
 # Take back anything a stopped run created but didn't record, instead of failing on
 # "already exists".
-if aws eks describe-cluster --name "$CLUSTER" >/dev/null 2>&1 && ! in_state eks aws_eks_cluster.main; then
+if [ "$(cluster_status)" != gone ] && ! in_state eks aws_eks_cluster.main; then
   aws eks wait cluster-active --name "$CLUSTER"; tfeks import aws_eks_cluster.main "$CLUSTER"
 fi
 for ng in main builds; do
@@ -206,7 +217,12 @@ for e in dev prod; do
   f="$GITOPS_DIR/envs/$e/image.yaml"
   [ -f "$f" ] || continue
   digest=$(sed -n 's/^  digest: "\(sha256:[0-9a-f]*\)".*/\1/p' "$f")
-  if [ -n "$digest" ] && aws ecr describe-images --repository-name lab02/app --image-ids "imageDigest=$digest" >/dev/null 2>&1; then
+  found=missing
+  if [ -n "$digest" ]; then
+    found=$(aws_or_missing 'ImageNotFoundException\|RepositoryNotFoundException' ecr describe-images \
+      --repository-name lab02/app --image-ids "imageDigest=$digest" --query 'imageDetails[0].imageDigest' --output text)
+  fi
+  if [ "$found" != missing ]; then
     info "envs/$e/image.yaml names an image that is in the registry; keeping it."
   else
     git -C "$GITOPS_DIR" rm -q "envs/$e/image.yaml"
@@ -220,7 +236,10 @@ else
   git -C "$GITOPS_DIR" --no-pager diff --cached -- envs/dev/values.yaml envs/prod/values.yaml
   info "values.yaml: the rebuilt database secret, certificate, subnets and web ACL have new IDs."
   info "image.yaml: removed where its image is no longer in the registry; build 1 writes it again."
-  ask_yes "Commit this in your GitOps clone ($GITOPS_DIR)?" || die "not committed; nothing else changed"
+  if ! ask_yes "Commit this in your GitOps clone ($GITOPS_DIR)?"; then
+    git -C "$GITOPS_DIR" reset -q --hard HEAD   # leave the clone clean for the next run
+    die "not committed; nothing else changed"
+  fi
   name=$(git -C "$GITOPS_DIR" config user.name || echo "Tolu Adekunle")
   email=$(git -C "$GITOPS_DIR" config user.email || echo "232123784+toluadec-dotcom@users.noreply.github.com")
   git -C "$GITOPS_DIR" -c "user.name=$name" -c "user.email=$email" commit -q \
@@ -233,7 +252,7 @@ fi
 git -C "$GITOPS_DIR" fetch -q origin main
 if [ "$(git -C "$GITOPS_DIR" rev-list --count origin/main..HEAD)" -gt 0 ]; then
   git -C "$GITOPS_DIR" --no-pager log --oneline origin/main..HEAD
-  info "Pushed with the GitOps deploy key, because CloudShell has no GitHub sign-in."
+  info "This push uses the GitOps deploy key, because CloudShell has no GitHub sign-in."
   ask_yes "Push this to the GitOps repo's main branch?" || die "not pushed; run resume again when you're ready"
   ssh_cmd="ssh -i $KEEP_DIR/gitops-deploy-key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPS_DIR/github_known_hosts"
   GIT_SSH_COMMAND="$ssh_cmd" git -C "$GITOPS_DIR" push -q git@github.com:toluadec-dotcom/cybserve-lab-gitops.git HEAD:main \

@@ -26,7 +26,7 @@ whats_running
 
 # The cluster counts as up only when it is ACTIVE. If a stopped run left it DELETING,
 # wait for that to finish instead of trying to use it.
-cluster_status=$(aws eks describe-cluster --name "$CLUSTER" --query cluster.status --output text 2>/dev/null || echo gone)
+cluster_status=$(cluster_status)
 case "$cluster_status" in
   DELETING)
     info "The EKS cluster is already being deleted (by the last run). Waiting for that to finish."
@@ -36,6 +36,21 @@ case "$cluster_status" in
 esac
 cluster_up=no
 [ "$cluster_status" = ACTIVE ] && cluster_up=yes
+
+# A resume that stopped part-way can leave a cluster, node group or database that AWS has
+# but Terraform's state doesn't. Pause can't remove those; resume takes them back.
+db_now=$(db_status)
+orphans=""
+if [ "$cluster_status" != gone ] && ! in_state eks aws_eks_cluster.main; then orphans+=" EKS cluster;"; fi
+for ng in main builds; do
+  if [ "$cluster_status" != gone ] && ! in_state eks "aws_eks_node_group.$ng" \
+    && [ "$(aws_or_missing ResourceNotFoundException eks describe-nodegroup --cluster-name "$CLUSTER" --nodegroup-name "lab02-$ng" --query nodegroup.status --output text)" != missing ]; then
+    orphans+=" node group lab02-$ng;"
+  fi
+done
+if [ "$db_now" != gone ] && [ "$db_now" != deleting ] && ! in_state shared aws_db_instance.main; then orphans+=" database;"; fi
+[ -z "$orphans" ] || die "a resume stopped part-way and left these outside Terraform's state:$orphans
+Run platform/ops/resume.sh again first (it takes them back), then pause."
 
 say "This pause deletes, in order:"
 [ "$cluster_up" = yes ] && info "- Lab 02: the Argo CD apps, every Ingress (prod goes offline), Jenkins and its volume, then the eks stack"
@@ -48,7 +63,7 @@ say "1. Recording where things are, so resume can check it got them back"
 if v=$(curl -fsS -m 10 "https://$ZONE/api/stats" 2>/dev/null); then kv_set LAB01_STATS "$v"; info "Lab 01 data: $v"; fi
 if v=$(curl -fsS -m 10 "https://$ZONE/api/live" 2>/dev/null | jq -r .version); then kv_set LAB01_APP_VERSION "$v"; info "Lab 01 app version: $v"; fi
 if v=$(curl -fsS -m 10 "https://k8s.$ZONE/api/stats" 2>/dev/null); then kv_set PROD_STATS "$v"; info "Lab 02 prod data: $v"; fi
-v=$(git ls-remote https://github.com/toluadec-dotcom/cybserve-lab-gitops.git refs/heads/main | cut -f1)
+v=$(git ls-remote https://github.com/toluadec-dotcom/cybserve-lab-gitops.git refs/heads/main 2>/dev/null | cut -f1 || true)
 kv_set GITOPS_COMMIT_AT_PAUSE "$v"; info "GitOps repo main was at $v"
 
 if in_state eks aws_eks_access_entry.admin; then
@@ -186,7 +201,8 @@ info "$SNAPSHOT is available. Resume restores the database from it."
 kv_set PAUSED_AT "$(date -u +%Y-%m-%dT%H:%MZ)"
 
 whats_running
-left=$(lab_leftovers)
+lab_leftovers >"$KEEP_DIR/.leftovers"
+left=$(cat "$KEEP_DIR/.leftovers"); rm -f "$KEEP_DIR/.leftovers"
 [ -z "$left" ] || die "NOT fully paused. Still running:
 $left
 Run platform/ops/pause.sh again; if it stays, see 'If it stops part-way' in platform/ops/README.md."

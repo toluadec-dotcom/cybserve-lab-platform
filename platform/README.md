@@ -140,11 +140,11 @@ To stop the costs for a while and come back to the same state, use
 `platform/ops/pause.sh` and `platform/ops/resume.sh` ([platform/ops/README.md](ops/README.md)).
 They cover Lab 02 as well, and restore the database from the pause snapshot.
 
-To tear down for good:
-0. Lab 02 first, if it is running: `platform/ops/pause.sh` does that part safely. After
-   a pause, also delete what pause keeps: the image signing key (`alias/lab02-cosign`,
-   outside Terraform's state; schedule its deletion in KMS), the pause snapshots, the
-   GitOps deploy key in GitHub and `~/lab-keep` in CloudShell (it holds the private key).
+To tear down for good, the simplest way is `platform/ops/pause.sh` (it removes Lab 02,
+Lab 01 and `shared` safely), then delete what a pause keeps: the image signing key
+(`alias/lab02-cosign`, outside Terraform's state; schedule its deletion in KMS), the pause
+snapshots, the GitOps deploy key in GitHub, `~/lab-keep` in CloudShell (it holds the
+private key), and steps 3 and 4 below. By hand, with Lab 02 already gone:
 1. `compute`: `terraform destroy`.
 2. `shared`: apply with `db_deletion_protection=false`, then `terraform destroy`. This
    leaves a final snapshot, `lab01-mysql-final` unless `final_snapshot_identifier` names

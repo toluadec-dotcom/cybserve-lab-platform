@@ -22,7 +22,7 @@ say "Data compared with before the pause (${PAUSED_AT:-pause time not recorded})
 compare "Lab 01" "https://$ZONE/api/stats" "${LAB01_STATS:-}"
 compare "Lab 02 prod" "https://k8s.$ZONE/api/stats" "${PROD_STATS:-}"
 
-if aws eks describe-cluster --name "$CLUSTER" >/dev/null 2>&1 && command -v kubectl >/dev/null; then
+if [ "$(cluster_status)" = ACTIVE ] && command -v kubectl >/dev/null; then
   aws eks update-kubeconfig --name "$CLUSTER" --alias lab02 >/dev/null
   say "Argo CD applications"
   kubectl -n argocd get applications 2>/dev/null || info "none"

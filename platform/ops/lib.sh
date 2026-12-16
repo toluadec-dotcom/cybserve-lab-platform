@@ -16,6 +16,9 @@ DB_ID=lab01-mysql
 CLUSTER=lab02
 ZONE=lab.cybserve.co.uk
 
+# A failure inside $(...) stops the script too, not just the substitution.
+shopt -s inherit_errexit
+
 export PATH="$TOOLS_DIR:$PATH"
 export AWS_REGION=$REGION AWS_DEFAULT_REGION=$REGION AWS_PAGER=""
 # The AWS provider is about 780 MB and CloudShell's home folder holds 1 GB, so the
@@ -178,17 +181,37 @@ stack_empty() {
   [ -z "$list" ]
 }
 
-# The database's status, or "gone". Any error other than "not found" stops the script.
-db_status() {
-  local out err rc=0
+# aws_or_missing NOT_FOUND_ERROR aws-args...: prints the command's output, or "missing"
+# when AWS says the thing doesn't exist. Any other error (throttling, expired sign-in)
+# stops the script, so a failed lookup is never read as "it's gone". Use it only in a
+# plain assignment, x=$(aws_or_missing ...), so the stop reaches the script.
+aws_or_missing() {
+  local pattern=$1 out err rc=0
+  shift
   err=$(mktemp)
-  out=$(aws rds describe-db-instances --db-instance-identifier "$DB_ID" \
-    --query 'DBInstances[0].DBInstanceStatus' --output text 2>"$err") || rc=$?
+  out=$(aws "$@" 2>"$err") || rc=$?
   if [ "$rc" -eq 0 ]; then echo "$out"
-  elif grep -q DBInstanceNotFound "$err"; then echo gone
-  else cat "$err" >&2; rm -f "$err"; die "couldn't ask RDS about $DB_ID"
+  elif grep -q "$pattern" "$err"; then echo missing
+  else cat "$err" >&2; rm -f "$err"; die "AWS call failed: aws $1 $2"
   fi
   rm -f "$err"
+}
+
+# The database's status, or "gone".
+db_status() {
+  local s
+  s=$(aws_or_missing DBInstanceNotFound rds describe-db-instances --db-instance-identifier "$DB_ID" \
+    --query 'DBInstances[0].DBInstanceStatus' --output text)
+  [ "$s" = missing ] && s=gone
+  echo "$s"
+}
+
+# The EKS cluster's status (ACTIVE, CREATING, DELETING...), or "gone".
+cluster_status() {
+  local s
+  s=$(aws_or_missing ResourceNotFoundException eks describe-cluster --name "$CLUSTER" --query cluster.status --output text)
+  [ "$s" = missing ] && s=gone
+  echo "$s"
 }
 
 # A lock is left behind when a run stops part-way, for example when CloudShell times out.
@@ -227,11 +250,15 @@ wait_for() {
 }
 
 # ---------------------------------------------------------------- what costs money
-# Lab resources that charge by the hour. Prints them; prints nothing when all are gone.
+# Lab resources that cost money. Prints them; prints nothing when all are gone.
+# Call it as a plain command (lab_leftovers >file), not inside $(...), so a failed AWS
+# call stops the script instead of reading as "nothing left".
 lab_leftovers() {
   local v
-  aws eks describe-cluster --name "$CLUSTER" >/dev/null 2>&1 && echo "EKS cluster $CLUSTER"
-  [ "$(db_status)" = gone ] || echo "database $DB_ID"
+  v=$(cluster_status); [ "$v" = gone ] || echo "EKS cluster $CLUSTER ($v)"
+  v=$(db_status); [ "$v" = gone ] || echo "database $DB_ID ($v)"
+  v=$(aws ec2 describe-volumes --filters Name=tag-key,Values=ebs.csi.aws.com/cluster --query 'Volumes[].VolumeId' --output text)
+  [ -z "$v" ] || echo "Kubernetes volumes: $v"
   v=$(aws elbv2 describe-load-balancers \
     --query "LoadBalancers[?starts_with(LoadBalancerName,'lab01-') || starts_with(LoadBalancerName,'k8s-')].LoadBalancerName" --output text)
   [ -z "$v" ] || echo "load balancers: $v"

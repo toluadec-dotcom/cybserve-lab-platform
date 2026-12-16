@@ -16,5 +16,6 @@ find_state_bucket
 tf_init eks
 GITOPS_DIR=${GITOPS_DIR:-$HOME/lab-work/cybserve-lab-gitops}
 [ -d "$GITOPS_DIR/.git" ] || git clone -q https://github.com/toluadec-dotcom/cybserve-lab-gitops.git "$GITOPS_DIR"
+git -C "$GITOPS_DIR" pull -q --ff-only origin main || die "couldn't update $GITOPS_DIR from GitHub"
 ADMIN_CIDR="$ADMIN_CIDR" GITOPS_DIR="$GITOPS_DIR" "$REPO_ROOT/platform/k8s/bootstrap.sh"
 info "Jenkins and Argo CD now accept $ADMIN_CIDR."
