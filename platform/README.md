@@ -136,11 +136,20 @@ interface endpoints across two zones, four small instances, Multi-AZ RDS and WAF
 MySQL 8.0 would add about $9 to $10 a day on RDS Extended Support, which is one reason
 this runs 8.4.
 
-To tear down:
+To stop the costs for a while and come back to the same state, use
+`platform/ops/pause.sh` and `platform/ops/resume.sh` ([platform/ops/README.md](ops/README.md)).
+They cover Lab 02 as well, and restore the database from the pause snapshot.
+
+To tear down for good, the simplest way is `platform/ops/pause.sh` (it removes Lab 02,
+Lab 01 and `shared` safely), then delete what a pause keeps: the image signing key
+(`alias/lab02-cosign`, outside Terraform's state; schedule its deletion in KMS), the pause
+snapshots, the GitOps deploy key in GitHub, `~/lab-keep` in CloudShell (it holds the
+private key), and steps 3 and 4 below. By hand, with Lab 02 already gone:
 1. `compute`: `terraform destroy`.
 2. `shared`: apply with `db_deletion_protection=false`, then `terraform destroy`. This
-   leaves a final snapshot, `lab01-mysql-final`, which keeps costing until deleted. A
-   second tear-down fails while that snapshot exists, so delete or rename it first.
+   leaves a final snapshot, `lab01-mysql-final` unless `final_snapshot_identifier` names
+   another, which keeps costing until deleted. A tear-down fails while a snapshot with
+   that name exists, so delete it or pass a new name.
 3. Delete any drill snapshots.
 4. Keep `dns` (a hosted zone is $0.50 a month), or remove `prevent_destroy` from the
    zone, destroy it, and delete the four NS records at GoDaddy.
