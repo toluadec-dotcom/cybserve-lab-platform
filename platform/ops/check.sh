@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Compares the labs' data with what pause.sh recorded, shows what Argo CD and the app
-# pods report, and lists everything in the region that costs money. Changes nothing.
+# pods report, and lists everything in the region that costs money. Changes nothing in
+# AWS (it does update your kubeconfig so kubectl can reach the cluster).
 #   platform/ops/check.sh
 set -euo pipefail
 # shellcheck source=lib.sh

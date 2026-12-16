@@ -48,17 +48,23 @@ keepalive_note() {
 kv_set() {
   mkdir -p "$KEEP_DIR" && chmod 700 "$KEEP_DIR"
   touch "$KEEP_ENV" && chmod 600 "$KEEP_ENV"
-  local tmp; tmp=$(mktemp)
+  local tmp; tmp=$(mktemp "$KEEP_DIR/.lab.env.XXXXXX")
   grep -v "^$1=" "$KEEP_ENV" >"$tmp" || true
   printf '%s=%q\n' "$1" "$2" >>"$tmp"
   mv "$tmp" "$KEEP_ENV"
   printf -v "$1" '%s' "$2"   # and set it in this run too
 }
 
+# A value you type on the command line (SNAPSHOT=... platform/ops/resume.sh) wins over
+# the saved one.
 kv_load() {
-  # shellcheck disable=SC1090
-  [ -f "$KEEP_ENV" ] && . "$KEEP_ENV"
-  return 0
+  [ -f "$KEEP_ENV" ] || return 0
+  local line key
+  while IFS= read -r line; do
+    key=${line%%=*}
+    [[ "$key" =~ ^[A-Z][A-Z0-9_]*$ ]] || continue
+    [ -n "${!key:-}" ] || eval "$line"
+  done <"$KEEP_ENV"
 }
 
 # ---------------------------------------------------------------- tools
@@ -159,9 +165,31 @@ find_state_bucket() {
 # ---------------------------------------------------------------- terraform
 tf() { local stack=$1; shift; terraform -chdir="$REPO_ROOT/platform/$stack" "$@"; }
 
-# grep without -q reads all the input, so Terraform never gets SIGPIPE (which, with
-# pipefail, would turn "found" into "not found").
-in_state() { tf "$1" state list 2>/dev/null | grep -xF "$2" >/dev/null; }
+# Both stop the script if the state can't be read, rather than reading a failure as
+# "empty" and skipping a stack that is still running (and billing).
+in_state() {
+  local list
+  list=$(tf "$1" state list) || die "can't read the $1 state"
+  grep -xF "$2" <<<"$list" >/dev/null
+}
+stack_empty() {
+  local list
+  list=$(tf "$1" state list) || die "can't read the $1 state"
+  [ -z "$list" ]
+}
+
+# The database's status, or "gone". Any error other than "not found" stops the script.
+db_status() {
+  local out err rc=0
+  err=$(mktemp)
+  out=$(aws rds describe-db-instances --db-instance-identifier "$DB_ID" \
+    --query 'DBInstances[0].DBInstanceStatus' --output text 2>"$err") || rc=$?
+  if [ "$rc" -eq 0 ]; then echo "$out"
+  elif grep -q DBInstanceNotFound "$err"; then echo gone
+  else cat "$err" >&2; rm -f "$err"; die "couldn't ask RDS about $DB_ID"
+  fi
+  rm -f "$err"
+}
 
 # A lock is left behind when a run stops part-way, for example when CloudShell times out.
 tf_unlock_if_stale() {
@@ -199,6 +227,27 @@ wait_for() {
 }
 
 # ---------------------------------------------------------------- what costs money
+# Lab resources that charge by the hour. Prints them; prints nothing when all are gone.
+lab_leftovers() {
+  local v
+  aws eks describe-cluster --name "$CLUSTER" >/dev/null 2>&1 && echo "EKS cluster $CLUSTER"
+  [ "$(db_status)" = gone ] || echo "database $DB_ID"
+  v=$(aws elbv2 describe-load-balancers \
+    --query "LoadBalancers[?starts_with(LoadBalancerName,'lab01-') || starts_with(LoadBalancerName,'k8s-')].LoadBalancerName" --output text)
+  [ -z "$v" ] || echo "load balancers: $v"
+  v=$(aws autoscaling describe-auto-scaling-groups \
+    --query "AutoScalingGroups[?starts_with(AutoScalingGroupName,'lab01-') || starts_with(AutoScalingGroupName,'eks-lab02-')].AutoScalingGroupName" --output text)
+  [ -z "$v" ] || echo "server groups: $v"
+  v=$(aws ec2 describe-nat-gateways --filter Name=state,Values=pending,available "Name=tag:Name,Values=lab01-nat-*" \
+    --query 'NatGateways[].NatGatewayId' --output text)
+  [ -z "$v" ] || echo "NAT gateways: $v"
+  v=$(aws ec2 describe-vpc-endpoints --filters "Name=tag:Name,Values=lab01-vpce-*" Name=vpc-endpoint-type,Values=Interface \
+    --query 'VpcEndpoints[].VpcEndpointId' --output text)
+  [ -z "$v" ] || echo "interface endpoints: $v"
+  return 0
+}
+
+# Everything in the region that charges by the hour, lab or not.
 whats_running() {
   local out
   say "What is running in $REGION now (anything listed here costs money)"

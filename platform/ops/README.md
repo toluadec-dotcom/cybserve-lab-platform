@@ -26,10 +26,16 @@ What doesn't come back as it was:
   within 2 minutes of Jenkins starting, from the same app commit, and needs your
   approval for prod.
 - **Image digests.** The registry is rebuilt empty, so build 1 makes a new image from
-  the same code. Resume removes `envs/dev/image.yaml` and `envs/prod/image.yaml` from the
+  whatever is on the app repo's `main` then (the same code, if nothing was merged while
+  paused). Resume removes `envs/dev/image.yaml` and `envs/prod/image.yaml` from the
   GitOps repo first: the GitOps step won't move an environment to a lower build number.
+- **Lab 02 dev and prod are down until build 1 releases.** With no `image.yaml`, Argo
+  CD has nothing to deploy. Dev comes back when build 1 reaches it; prod when you
+  approve it. Lab 01 is back as soon as `compute` is applied.
 - **Admin passwords** for Jenkins and Argo CD are new each time.
-- **Load balancer access logs** (they live in the compute stack).
+- **Logs and backups:** load balancer access logs (they live in the compute stack), the
+  EKS control-plane logs, and the database's automated backups. The restored database
+  starts a new 7-day point-in-time window.
 
 ## Before you start, every time
 
@@ -49,7 +55,7 @@ What doesn't come back as it was:
 
 ## Pause (about 45 to 60 minutes)
 
-1. Run `platform/ops/pause.sh`.
+1. Run `platform/ops/pause.sh`. It lists what it will delete and asks first.
 2. It records the data counts, the app version, the cluster admin and the signing key
    in `~/lab-keep/lab.env`, and copies the GitOps deploy key there.
 3. It removes the Lab 02 load balancers, DNS names and Jenkins volume through
@@ -80,8 +86,9 @@ What doesn't come back as it was:
    slow part: 25 to 40 minutes), `compute` and `eks`. After `compute`, it waits until
    Lab 01 answers and compares the data with what pause recorded.
 4. It shows the GitOps change (new IDs in `values.yaml`, `image.yaml` removed) and asks
-   before pushing it. It pushes with the GitOps deploy key, because CloudShell has no
-   GitHub sign-in. The commit carries your name.
+   before committing it and again before pushing it. It pushes with the GitOps deploy
+   key, because CloudShell has no GitHub sign-in. The commit carries your name. If the
+   push fails, running resume again pushes the same commit.
 5. It installs the platform services and waits for Jenkins build 1 to start.
 6. In the browser, sign in to Jenkins (`https://jenkins.lab.cybserve.co.uk`, user
    `admin`; resume prints the command for the password). Open **lab-app**, then build
@@ -102,12 +109,29 @@ Run the same command again. The scripts:
 If Terraform still says something "already exists", import it into the state, then run
 again. Example: `terraform -chdir=platform/eks import -var state_bucket=<bucket> -var admin_principal_arn=<ARN> <address> <id>`.
 
+If the `shared` apply ends with "Invalid index" on `db_secret_arn`, RDS hadn't attached
+the new password secret when Terraform read it. Run resume again; it reads it afresh.
+
+If pause sits on `kubectl delete ingress` for 10 minutes and stops, the load balancer
+controller isn't running to delete the load balancers, so Kubernetes waits for it. Clear
+the wait, then delete the load balancers yourself:
+
+1. `kubectl get ingress -A` and, for each one,
+   `kubectl -n <namespace> patch ingress <name> --type=merge -p '{"metadata":{"finalizers":null}}'`
+2. In **EC2 > Load balancers**, delete those whose names start with `k8s-`; then in
+   **EC2 > Target groups**, those starting `k8s-`.
+3. Run pause again.
+
+Pause ends by checking that no lab database, cluster, load balancer, server group, NAT
+gateway or interface endpoint is left. If one is, it says so and stops instead of saying
+"Paused".
+
 ## No deploy key
 
 `~/lab-keep` is gone if CloudShell went unused in London for 120 days or the
 environment was deleted. To make a new deploy key:
 
-1. `ssh-keygen -t ed25519 -N '' -C jenkins-lab02 -f ~/lab-keep/gitops-deploy-key`
+1. `mkdir -p ~/lab-keep && chmod 700 ~/lab-keep && ssh-keygen -t ed25519 -N '' -C jenkins-lab02 -f ~/lab-keep/gitops-deploy-key`
 2. On GitHub, signed in as toluadec-dotcom: **cybserve-lab-gitops > Settings > Deploy
    keys > Add deploy key**. Paste the contents of `~/lab-keep/gitops-deploy-key.pub` and
    tick **Allow write access**. Delete the old key from the list.
@@ -117,6 +141,8 @@ environment was deleted. To make a new deploy key:
 
 - **Cost.** A pause and a resume each take about an hour of running time. Pause at the
   end of each day you use the labs, rather than leaving them up overnight.
+- **What the checks cover.** The "what is running" list covers things that charge by the
+  hour. Small monthly items (log groups, keys waiting to be deleted) aren't listed.
 - **Old snapshots.** Each pause makes a new one. Once a resume has checked out, delete
   the older ones: **RDS > Snapshots > Manual**, or
   `aws rds delete-db-snapshot --db-snapshot-identifier <name>`. Never delete the newest
@@ -128,10 +154,14 @@ environment was deleted. To make a new deploy key:
   prints the new public key. Put it in `platform/k8s/image-policy.yaml` by pull request,
   then run resume again.
 - **Your IP address changes.** Jenkins and Argo CD stop answering. Run
-  `ADMIN_CIDR=<new address>/32 GITOPS_DIR=~/lab-work/cybserve-lab-gitops platform/k8s/bootstrap.sh`.
+  `ADMIN_CIDR=<new address>/32 platform/ops/admin-ip.sh`.
+- **Don't apply `shared` by hand while paused.** A plain `terraform apply` there makes a
+  new, empty database, and resume would then keep it instead of restoring the snapshot.
+  Only resume.sh should bring `shared` back.
 - **Don't run the GitHub `lab01 apply` workflow** while a pause or resume is running.
   It uses the same state and lock.
 - **Tools.** Terraform has to be 1.17.3, the version that wrote the state; the scripts
-  install it into `~/.local/lab-tools/bin` if needed. The AWS provider is about 780 MB
+  install it into `~/.local/lab-tools/bin` if needed. The Terraform and Helm downloads
+  are checked against the checksums published beside them, not against a signature. The AWS provider is about 780 MB
   and CloudShell's home folder holds 1 GB, so the provider is kept in `/tmp` and
   downloaded again in each new session.

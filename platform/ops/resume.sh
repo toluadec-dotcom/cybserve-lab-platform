@@ -33,12 +33,16 @@ find_state_bucket
 for s in dns ci shared compute eks; do tf_init "$s"; done
 in_state dns aws_route53_zone.lab || die "the dns state looks empty; is STATE_BUCKET right?"
 in_state ci aws_iam_policy.boundary || die "the ci state looks empty; the server roles need its permissions boundary"
+# Checked now rather than an hour in, after Lab 01 is already up and billing.
+[ "$lab01_only" = yes ] || [ -s "$KEEP_DIR/gitops-deploy-key" ] \
+  || die "no GitOps deploy key in $KEEP_DIR (see 'No deploy key' in platform/ops/README.md)"
 
-# The snapshot to restore: the one pause.sh recorded, or the newest pause snapshot.
+# The snapshot to restore: the one pause.sh recorded, or the newest pause snapshot
+# (drill snapshots are left out).
 if [ -z "${SNAPSHOT:-}" ]; then
   # shellcheck disable=SC2016  # backticks are JMESPath literals, not shell
   SNAPSHOT=$(aws rds describe-db-snapshots --db-instance-identifier "$DB_ID" --snapshot-type manual \
-    --query 'reverse(sort_by(DBSnapshots[?Status==`available`], &SnapshotCreateTime))[0].DBSnapshotIdentifier' --output text)
+    --query 'reverse(sort_by(DBSnapshots[?Status==`available` && (starts_with(DBSnapshotIdentifier,`lab01-mysql-pause-`) || DBSnapshotIdentifier==`lab01-mysql-final`)], &SnapshotCreateTime))[0].DBSnapshotIdentifier' --output text)
   [ "$SNAPSHOT" != None ] || SNAPSHOT=""
 fi
 
@@ -67,8 +71,8 @@ info "about \$0.45 an hour. Pause again with platform/ops/pause.sh when you stop
 ask_yes "Start the rebuild?" || die "nothing changed"
 
 say "1. Shared: the network, and the database restored from the snapshot"
-db_status=$(aws rds describe-db-instances --db-instance-identifier "$DB_ID" \
-  --query 'DBInstances[0].DBInstanceStatus' --output text 2>/dev/null || echo gone)
+db_status=$(db_status)
+[ "$db_status" != deleting ] || die "the database is still being deleted by a pause. Run platform/ops/pause.sh to finish the pause, then resume."
 if [ "$db_status" != gone ] && ! in_state shared aws_db_instance.main; then
   # A stopped run asked RDS for the restore but never recorded the database.
   info "The database exists but isn't in the state (a previous run stopped part-way). Taking it back."
@@ -109,14 +113,14 @@ if [ "$lab01_only" = yes ]; then
 fi
 
 say "3. Lab 02: the eks stack, with the kept image signing key"
-[ -s "$KEEP_DIR/gitops-deploy-key" ] || die "no GitOps deploy key in $KEEP_DIR (see 'No deploy key' in platform/ops/README.md)"
 # Options must come before an import's address and ID, so -var goes straight after the command.
 tfeks() { local cmd=$1; shift; tf eks "$cmd" -var "admin_principal_arn=$ADMIN_PRINCIPAL_ARN" "$@"; }
 key_id=${COSIGN_KEY_ID:-}
 [ -n "$key_id" ] || key_id=$(aws kms describe-key --key-id alias/lab02-cosign --query KeyMetadata.KeyId --output text 2>/dev/null || true)
 if [ -n "$key_id" ] && ! in_state eks aws_kms_key.cosign; then
-  key_state=$(aws kms describe-key --key-id "$key_id" --query KeyMetadata.KeyState --output text)
+  key_state=$(aws kms describe-key --key-id "$key_id" --query KeyMetadata.KeyState --output text 2>/dev/null || echo Missing)
   case "$key_state" in
+    Missing) key_id="" ;;
     Enabled) ;;
     PendingDeletion)
       ask_yes "The signing key $key_id is scheduled for deletion. Cancel that and keep using it?" || die "stopped"
@@ -125,7 +129,7 @@ if [ -n "$key_id" ] && ! in_state eks aws_kms_key.cosign; then
     Disabled) aws kms enable-key --key-id "$key_id" ;;
     *) die "signing key $key_id is $key_state" ;;
   esac
-  tfeks import aws_kms_key.cosign "$key_id"
+  [ -z "$key_id" ] || tfeks import aws_kms_key.cosign "$key_id"
 fi
 if ! in_state eks aws_kms_alias.cosign && aws kms describe-key --key-id alias/lab02-cosign >/dev/null 2>&1; then
   tfeks import aws_kms_alias.cosign alias/lab02-cosign
@@ -163,6 +167,15 @@ policy_pub=$(sed -n '/BEGIN PUBLIC KEY/,/END PUBLIC KEY/p' "$REPO_ROOT/platform/
 [ "$kms_pub" = "$policy_pub" ] || die "the signing key's public half doesn't match platform/k8s/image-policy.yaml. Put this key in the policy by pull request, then run again:
 $(printf -- '-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----' "$(echo "$kms_pub" | fold -w 64)")"
 info "Signing key matches the cluster's image policy."
+# The key policy lets only the build pods' role sign. That role was deleted at pause and
+# made again; IAM gives a new role a new internal ID, and KMS shows a deleted role by its
+# old ID. The apply above rewrites the policy with the role's ARN; check it did, or
+# build 1 would fail at the signing stage.
+key_id=$(aws kms describe-key --key-id alias/lab02-cosign --query KeyMetadata.KeyId --output text)
+builder_arn="arn:aws:iam::$ACCOUNT_ID:role/lab02-ci-builder"
+aws kms get-key-policy --key-id "$key_id" --policy-name default --query Policy --output text | grep -F "\"$builder_arn\"" >/dev/null \
+  || die "the signing key's policy doesn't name $builder_arn yet. Run resume again: the eks apply rewrites it."
+info "Signing key policy names the build pods' role."
 
 say "4. Lab 02: check the dev and prod databases are there"
 (cd "$REPO_ROOT" && platform/k8s/create-env-databases.sh)
@@ -175,39 +188,58 @@ if [ ! -d "$GITOPS_DIR/.git" ]; then
 fi
 [ -z "$(git -C "$GITOPS_DIR" status --porcelain)" ] || die "$GITOPS_DIR has local changes; commit or discard them first"
 git -C "$GITOPS_DIR" checkout -q main
-git -C "$GITOPS_DIR" pull -q --ff-only origin main
+git -C "$GITOPS_DIR" pull -q --ff-only origin main \
+  || die "your GitOps clone ($GITOPS_DIR) and GitHub have both changed; sort that out in the clone, then run again"
 tmp=$(mktemp -d)
 for e in dev prod; do
   (cd "$REPO_ROOT" && platform/k8s/env-values.sh "$e") >"$tmp/$e.yaml"
   cp "$tmp/$e.yaml" "$GITOPS_DIR/envs/$e/values.yaml"
 done
 rm -rf "$tmp"
-# The image registry was rebuilt empty, so the digests in image.yaml no longer exist,
-# and Jenkins numbers its builds from 1 again. The GitOps step refuses to move an
-# environment "back" to a lower build number, so these files have to go; the next
-# pipeline run writes them again (LAB02.md, known limits).
-git -C "$GITOPS_DIR" rm -q --ignore-unmatch envs/dev/image.yaml envs/prod/image.yaml
+# After a pause the image registry is new and empty, so the digests in image.yaml no
+# longer exist, and Jenkins numbers its builds from 1 again. The GitOps step refuses to
+# move an environment "back" to a lower build number, so those files have to go; the
+# next pipeline run writes them again (LAB02.md, known limits). A file whose image is in
+# the registry is a live release (for example on a second run of resume, after build 1),
+# so it stays.
+for e in dev prod; do
+  f="$GITOPS_DIR/envs/$e/image.yaml"
+  [ -f "$f" ] || continue
+  digest=$(sed -n 's/^  digest: "\(sha256:[0-9a-f]*\)".*/\1/p' "$f")
+  if [ -n "$digest" ] && aws ecr describe-images --repository-name lab02/app --image-ids "imageDigest=$digest" >/dev/null 2>&1; then
+    info "envs/$e/image.yaml names an image that is in the registry; keeping it."
+  else
+    git -C "$GITOPS_DIR" rm -q "envs/$e/image.yaml"
+  fi
+done
 git -C "$GITOPS_DIR" add envs/dev/values.yaml envs/prod/values.yaml
 if git -C "$GITOPS_DIR" diff --cached --quiet; then
-  info "The GitOps repo already matches the rebuilt platform."
+  info "No new changes for the GitOps repo."
 else
   git -C "$GITOPS_DIR" --no-pager diff --cached --stat
   git -C "$GITOPS_DIR" --no-pager diff --cached -- envs/dev/values.yaml envs/prod/values.yaml
   info "values.yaml: the rebuilt database secret, certificate, subnets and web ACL have new IDs."
-  info "image.yaml: removed for dev and prod; the first Jenkins build writes them again."
-  info "Pushed with the GitOps deploy key, because CloudShell has no GitHub sign-in."
-  ask_yes "Commit this to the GitOps repo's main branch and push it?" || die "not pushed; nothing else changed"
+  info "image.yaml: removed where its image is no longer in the registry; build 1 writes it again."
+  ask_yes "Commit this in your GitOps clone ($GITOPS_DIR)?" || die "not committed; nothing else changed"
   name=$(git -C "$GITOPS_DIR" config user.name || echo "Tolu Adekunle")
   email=$(git -C "$GITOPS_DIR" config user.email || echo "232123784+toluadec-dotcom@users.noreply.github.com")
   git -C "$GITOPS_DIR" -c "user.name=$name" -c "user.email=$email" commit -q \
     -m "Resume after pause: new infrastructure IDs, release records reset" \
     -m "The platform was rebuilt from Terraform after a pause (platform/ops/resume.sh in cybserve-lab-platform).
 values.yaml: the database secret, certificate, subnets and web ACL have new IDs, printed from Terraform outputs by platform/k8s/env-values.sh.
-image.yaml removed for dev and prod: the image registry was rebuilt empty, so the digests no longer exist, and Jenkins numbers builds from 1 again. The next pipeline run writes them."
+image.yaml removed where its image is no longer in the registry: the registry was rebuilt empty, and Jenkins numbers builds from 1 again. The next pipeline run writes it."
+fi
+# Push whatever is ahead of GitHub, including a commit a failed push left behind.
+git -C "$GITOPS_DIR" fetch -q origin main
+if [ "$(git -C "$GITOPS_DIR" rev-list --count origin/main..HEAD)" -gt 0 ]; then
+  git -C "$GITOPS_DIR" --no-pager log --oneline origin/main..HEAD
+  info "Pushed with the GitOps deploy key, because CloudShell has no GitHub sign-in."
+  ask_yes "Push this to the GitOps repo's main branch?" || die "not pushed; run resume again when you're ready"
   ssh_cmd="ssh -i $KEEP_DIR/gitops-deploy-key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPS_DIR/github_known_hosts"
   GIT_SSH_COMMAND="$ssh_cmd" git -C "$GITOPS_DIR" push -q git@github.com:toluadec-dotcom/cybserve-lab-gitops.git HEAD:main \
     || GIT_SSH_COMMAND="$ssh_cmd -p 443" git -C "$GITOPS_DIR" push -q ssh://git@ssh.github.com:443/toluadec-dotcom/cybserve-lab-gitops.git HEAD:main \
-    || die "push to the GitOps repo failed. The commit is in $GITOPS_DIR; push it from there, then run again."
+    || die "push to the GitOps repo failed. Run resume again to retry; the commit stays in $GITOPS_DIR."
+  git -C "$GITOPS_DIR" fetch -q origin main
   info "Pushed."
 fi
 
