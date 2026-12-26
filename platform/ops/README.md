@@ -45,10 +45,11 @@ What doesn't come back as it was:
    ```bash
    git clone https://github.com/toluadec-dotcom/cybserve-lab-platform.git
    cd cybserve-lab-platform
-   git checkout fix/iac-scan-findings
+   git checkout ops/pause-resume
    ```
-   After that: `cd cybserve-lab-platform && git pull`. Use `fix/iac-scan-findings`, the
-   branch the lab was built from, until that branch is merged into `main`.
+   After that: `cd cybserve-lab-platform && git checkout ops/pause-resume && git pull`.
+   These scripts exist only on `ops/pause-resume` until pull requests #2 and #3 are
+   merged. Once both are on `main`, use `main`.
 4. Keep CloudShell awake. It ends the session after 20 to 30 minutes with no keyboard
    or mouse input, and a running script doesn't count. Left-click inside the terminal
    every 10 minutes or so. Use a click, not a key: a key could answer the next question.
@@ -159,7 +160,9 @@ environment was deleted. To make a new deploy key:
   new, empty database, and resume would then keep it instead of restoring the snapshot.
   Only resume.sh should bring `shared` back.
 - **Don't run the GitHub `lab01 apply` workflow** while a pause or resume is running.
-  It uses the same state and lock.
+  It uses the same state and lock. Merging a pull request that touches
+  `platform/compute` into `main` starts it (pull request #2 does). While the labs are
+  paused, don't approve that run: the network it needs isn't there.
 - **Tools.** Terraform has to be 1.17.3, the version that wrote the state; the scripts
   install it into `~/.local/lab-tools/bin` if needed. The Terraform and Helm downloads
   are checked against the checksums published beside them, not against a signature. The AWS provider is about 780 MB

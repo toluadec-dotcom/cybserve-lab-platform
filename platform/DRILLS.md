@@ -182,7 +182,7 @@ back to 2 at 07:05:27 (self-heal), 4 seconds later. Git decides what runs.
 
 **Who can sign.** The signing key's policy gives `kms:Sign` to the build pods' role only;
 the account statement leaves it out, so no IAM policy can grant it. At 07:30:08 the account
-administrator (`tolu-admin`, AdministratorAccess) tried to sign with the key and got
+administrator (an IAM user with AdministratorAccess) tried to sign with the key and got
 `AccessDeniedException ... is not authorized to perform: kms:Sign`. Build 5's pods signed
 with the same key a few minutes later.
 
